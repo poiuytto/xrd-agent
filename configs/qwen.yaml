@@ -1,0 +1,3 @@
+endpoint: http://127.0.0.1:8000/v1/chat/completions
+model: Qwen3.6-27B
+min_confidence: 0.8

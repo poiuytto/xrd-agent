@@ -1,0 +1,3 @@
+target_window: SmartLab Studio
+dry_run: true
+max_occlusion_ratio: 0.0

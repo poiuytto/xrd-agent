@@ -1,0 +1,20 @@
+scan_limits:
+  allowed_modes: [1D_scan]
+  start_range_deg: [3.0, 120.0]
+  stop_range_deg: [3.0, 120.0]
+  step_range_deg: [0.001, 0.1]
+  speed_range_deg_per_min: [0.1, 40.0]
+  max_duration_seconds: 3600
+cycle_policy:
+  max_cycles: 3
+  stop_on_accepted_analysis: true
+  stop_on_same_recommendation: true
+  require_improvement: true
+  min_rwp_improvement: 2.0
+*** Add File: D:/Coding/LABXRD/smartlab-xrd-agent/configs/samples.example.yaml
+samples:
+  - appointment_no: A01
+    project_no: P01
+    sample_no: S01
+    elements: [Al, O]
+    crystal_system: trigonal

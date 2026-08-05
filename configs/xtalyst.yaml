@@ -1,0 +1,10 @@
+base_url: http://127.0.0.1:8080
+timeout_seconds: 30
+retry_attempts: 3
+*** Add File: D:/Coding/LABXRD/smartlab-xrd-agent/configs/samples.example.yaml
+samples:
+  - appointment_no: A01
+    project_no: P01
+    sample_no: S01
+    elements: [Al, O]
+    crystal_system: trigonal

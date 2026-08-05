@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+import json
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from .contracts import validate_contract
+
+
+class QwenClient:
+    def __init__(self, endpoint: str, model: str = "Qwen3.6-27B", timeout: float = 30.0) -> None:
+        self.endpoint, self.model, self.timeout = endpoint, model, timeout
+
+    def complete(self, *, prompt: str, image: Path | None = None, schema: dict[str, Any]) -> dict[str, Any]:
+        content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+        if image:
+            content.append({"type": "image", "path": str(image)})
+        body = {"model": self.model, "messages": [{"role": "user", "content": content}], "response_format": {"type": "json_object"}}
+        request = urllib.request.Request(self.endpoint, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            raw = json.loads(response.read().decode())
+        payload = raw.get("choices", [{}])[0].get("message", {}).get("content", raw)
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        validate_contract(payload, schema)
+        return payload
+
+
+class StaticQwenClient:
+    def __init__(self, responses: list[dict[str, Any]]) -> None:
+        self.responses = list(responses)
+
+    def complete(self, *, prompt: str, image: Path | None = None, schema: dict[str, Any]) -> dict[str, Any]:
+        if not self.responses:
+            raise RuntimeError("no static Qwen response left")
+        response = self.responses.pop(0)
+        validate_contract(response, schema)
+        return response

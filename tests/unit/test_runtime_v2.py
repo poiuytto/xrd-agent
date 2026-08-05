@@ -1,0 +1,68 @@
+from pathlib import Path
+
+import pytest
+
+from smartlab_xrd.domain.errors import SafetyViolation, StaleActionError
+from smartlab_xrd.domain.models import ActionCommand, Point
+from smartlab_xrd.runtime.capture import CaptureProvider
+from smartlab_xrd.runtime.executor import DryRunBackend, RuntimeV2
+from smartlab_xrd.runtime.windows import StaticWindowProvider, WindowSnapshot
+
+
+def runtime(tmp_path: Path, *, foreground=True, occlusion=0.0):
+    windows = StaticWindowProvider(WindowSnapshot(1, (100, 200, 1100, 1000), foreground, 96, occlusion))
+    capture = CaptureProvider(tmp_path, windows)
+    backend = DryRunBackend()
+    return RuntimeV2(capture, windows, backend), backend
+
+
+def test_frame_norm_is_converted_using_current_window_capture(tmp_path):
+    runtime_v2, backend = runtime(tmp_path)
+    observation = runtime_v2.observe()
+    receipt = runtime_v2.dispatch(ActionCommand("run", "a1", observation.frame_id, "click", Point("frame_norm", 0.25, 0.5)))
+    assert receipt.status == "ok"
+    assert receipt.actual_point_px == (350, 600)
+    assert backend.commands[0]["point_px"] == (350, 600)
+    assert receipt.before_frame_id == observation.frame_id
+    assert receipt.after_frame_id != observation.frame_id
+
+
+def test_stale_frame_is_rejected(tmp_path):
+    runtime_v2, _ = runtime(tmp_path)
+    old = runtime_v2.observe()
+    runtime_v2.observe()
+    with pytest.raises(StaleActionError):
+        runtime_v2.dispatch(ActionCommand("run", "a1", old.frame_id, "click", Point("frame_norm", 0.1, 0.1)))
+
+
+def test_action_id_is_idempotent_but_not_reusable_for_other_command(tmp_path):
+    runtime_v2, backend = runtime(tmp_path)
+    observation = runtime_v2.observe()
+    command = ActionCommand("run", "a1", observation.frame_id, "click", Point("frame_norm", 0.1, 0.1))
+    first = runtime_v2.dispatch(command)
+    duplicate = runtime_v2.dispatch(command)
+    assert duplicate.status == "duplicate"
+    assert len(backend.commands) == 1
+    with pytest.raises(SafetyViolation):
+        runtime_v2.dispatch(ActionCommand("run", "a1", observation.frame_id, "click", Point("frame_norm", 0.2, 0.2)))
+
+
+def test_occlusion_and_unverified_run_are_blocked(tmp_path):
+    runtime_v2, _ = runtime(tmp_path, occlusion=0.25)
+    observation = runtime_v2.observe()
+    with pytest.raises(SafetyViolation):
+        runtime_v2.dispatch(ActionCommand("run", "a1", observation.frame_id, "click", Point("frame_norm", 0.1, 0.1)))
+
+    visible, _ = runtime(tmp_path)
+    observation = visible.observe()
+    with pytest.raises(SafetyViolation):
+        visible.dispatch(ActionCommand("run", "run1", observation.frame_id, "click", permit="run_scan", payload={"verified": False, "authorized": True}))
+
+
+def test_window_move_invalidates_planned_action(tmp_path):
+    windows = StaticWindowProvider(WindowSnapshot(1, (100, 200, 1100, 1000)))
+    runtime_v2 = RuntimeV2(CaptureProvider(tmp_path, windows), windows)
+    observation = runtime_v2.observe()
+    windows.snapshot = WindowSnapshot(1, (120, 200, 1120, 1000))
+    with pytest.raises(StaleActionError):
+        runtime_v2.dispatch(ActionCommand("run", "a1", observation.frame_id, "click", Point("frame_norm", 0.1, 0.1)))

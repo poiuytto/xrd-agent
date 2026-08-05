@@ -1,0 +1,29 @@
+# smartlab-xrd-agent
+
+独立的新版本 SmartLab XRD agent。项目围绕明确的 seam 组织：Qwen 只观察和提议，GUI Runtime v2 只负责窗口锚定输入，Safety Kernel 负责确定性审批，Orchestrator 只管理状态和结果。
+
+当前版本提供：
+
+- `observe(target)` / `dispatch(command)` Runtime v2 契约；
+- frame 绑定、窗口变化拒绝、动作互斥和 action 幂等；
+- 粗扫 → Xtalyst survey → 精扫 → analysis 的有限循环状态机；
+- Xtalyst HTTP 传输层的重试、幂等、原始轨迹和任务恢复；
+- dry-run 模拟执行器、replay 事件存储和批量样品队列；
+- Qwen 结构化 contract，默认拒绝低置信度和不完整输出。
+
+## 快速开始
+
+```powershell
+cd smartlab-xrd-agent
+python -m pip install -e .
+python -m smartlab_xrd.cli demo --artifact-dir .artifacts
+python -m pytest
+```
+
+`demo` 不接触真实桌面或网络，会运行一个完整的 dry-run 闭环并写入截图占位、动作、参数和事件轨迹。真实部署需要提供 `RuntimeBackend`、Qwen client 和 Xtalyst endpoint；这些边界都可以独立替换。
+
+## 生产安全边界
+
+生产代码不接受全屏坐标。Planner 只能输出 `frame_norm`，Runtime 在执行前重新核对对应 frame 的窗口矩形、前台状态、遮挡比例和 permit。`Run` 需要同时满足 `verified=True` 与 Safety Kernel 的 `run_scan` 审批；过期 frame、重复但参数不同的 action、遮挡和不确定状态都会拒绝或安全停止。
+
+旧工程只在 `docs/legacy-reference.md` 中作为行为参考，不是本项目的 import 或运行依赖。
