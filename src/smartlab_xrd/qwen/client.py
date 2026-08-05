@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import base64
 import mimetypes
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -22,8 +23,15 @@ class QwenClient:
             content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
         body = {"model": self.model, "messages": [{"role": "user", "content": content}], "response_format": {"type": "json_object"}}
         request = urllib.request.Request(self.endpoint, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:
-            raw = json.loads(response.read().decode())
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                raw = json.loads(response.read().decode())
+        except urllib.error.URLError as exc:
+            reason = getattr(exc, "reason", exc)
+            raise RuntimeError(
+                f"Qwen endpoint unavailable: {self.endpoint} ({reason}). "
+                "Start the OpenAI-compatible Qwen service or pass its reachable URL with --endpoint."
+            ) from exc
         payload = raw.get("choices", [{}])[0].get("message", {}).get("content", raw)
         if isinstance(payload, str):
             payload = json.loads(payload)

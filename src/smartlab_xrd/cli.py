@@ -86,12 +86,15 @@ def main(argv: list[str] | None = None) -> int:
     goal_parser.add_argument("--goal", required=True)
     goal_parser.add_argument("--max-steps", type=int, default=20)
     args = parser.parse_args(argv)
-    if args.command == "demo":
-        print(json.dumps(demo(args.artifact_dir), ensure_ascii=False, indent=2))
-    elif args.command == "native-check":
-        print(json.dumps(native_check(args.artifact_dir, args.target_window), ensure_ascii=False, indent=2))
-    elif args.command == "native-goal":
-        print(json.dumps(native_goal(args.artifact_dir, args.target_window, args.endpoint, args.model, args.goal, args.max_steps), ensure_ascii=False, indent=2))
+    try:
+        if args.command == "demo":
+            print(json.dumps(demo(args.artifact_dir), ensure_ascii=False, indent=2))
+        elif args.command == "native-check":
+            print(json.dumps(native_check(args.artifact_dir, args.target_window), ensure_ascii=False, indent=2))
+        elif args.command == "native-goal":
+            print(json.dumps(native_goal(args.artifact_dir, args.target_window, args.endpoint, args.model, args.goal, args.max_steps), ensure_ascii=False, indent=2))
+    except RuntimeError as exc:
+        parser.error(str(exc))
     return 0
 
 
