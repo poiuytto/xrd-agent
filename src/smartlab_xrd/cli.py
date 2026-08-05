@@ -16,7 +16,7 @@ from .orchestrator.checkpoints import CheckpointStore
 from .runtime.capture import CaptureProvider
 from .runtime.executor import DryRunBackend, RuntimeV2
 from .runtime.host import build_windows_runtime
-from .qwen.client import QwenClient
+from .qwen.client import DEFAULT_QWEN_ENDPOINT, DEFAULT_QWEN_MODEL, QwenClient
 from .runtime.windows import StaticWindowProvider, WindowSnapshot
 from .safety.kernel import SafetyKernel
 
@@ -81,8 +81,8 @@ def main(argv: list[str] | None = None) -> int:
     goal_parser = sub.add_parser("native-goal", help="run a low-risk Qwen observe-plan-act-verify loop on the live window")
     goal_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     goal_parser.add_argument("--target-window", default="SmartLab Studio")
-    goal_parser.add_argument("--endpoint", required=True)
-    goal_parser.add_argument("--model", default="Qwen3.6-27B")
+    goal_parser.add_argument("--endpoint", default=DEFAULT_QWEN_ENDPOINT)
+    goal_parser.add_argument("--model", default=DEFAULT_QWEN_MODEL)
     goal_parser.add_argument("--goal", required=True)
     goal_parser.add_argument("--max-steps", type=int, default=20)
     args = parser.parse_args(argv)

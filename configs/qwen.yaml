@@ -1,3 +1,7 @@
-endpoint: http://127.0.0.1:8000/v1/chat/completions
+endpoint: http://118.145.32.160:21280/v1/chat/completions
 model: Qwen3.6-27B
+timeout_seconds: 300
+max_tokens: 1024
+temperature: 0.7
+enable_thinking: false
 min_confidence: 0.8

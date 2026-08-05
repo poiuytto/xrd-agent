@@ -32,12 +32,11 @@ python -m smartlab_xrd.cli native-check --target-window "SmartLab Studio" --arti
 
 ```powershell
 python -m smartlab_xrd.cli native-goal `
-  --endpoint http://127.0.0.1:8000/v1/chat/completions `
   --goal "打开 General Measurement 并确认当前窗口没有阻塞弹窗" `
   --target-window "SmartLab Studio"
 ```
 
-该入口每次只执行一个原子动作，并在下一帧独立验证；它不会授予 Qwen `Run` 权限。扫描启动必须由业务层在参数读回验证和 Safety Kernel 审批后发出 `run_scan` permit。
+默认使用 Qwen3.6 endpoint `http://118.145.32.160:21280/v1/chat/completions`，请求参数为 `max_tokens=1024`、`temperature=0.7`、`enable_thinking=false`；也可以用 `--endpoint` 覆盖。该入口每次只执行一个原子动作，并在下一帧独立验证；它不会授予 Qwen `Run` 权限。扫描启动必须由业务层在参数读回验证和 Safety Kernel 审批后发出 `run_scan` permit。
 
 ## 生产安全边界
 
