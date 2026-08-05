@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..domain.errors import SafetyViolation
@@ -24,6 +25,50 @@ SCAN_PLAN_REVIEW_SCHEMA = {
     "required": ["approved", "confidence", "reason"],
     "properties": {"approved": {"type": "boolean"}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}, "reason": {"type": "string"}},
 }
+
+_ACTION_ALIASES = {
+    "点击": "click",
+    "单击": "click",
+    "鼠标点击": "click",
+    "tap": "click",
+    "mouse_click": "click",
+    "click_button": "click",
+    "双击": "double_click",
+    "double click": "double_click",
+    "dblclick": "double_click",
+    "填写": "type_text",
+    "输入": "type_text",
+    "键入": "type_text",
+    "type": "type_text",
+    "input": "type_text",
+    "input_text": "type_text",
+    "fill": "type_text",
+    "fill_text": "type_text",
+    "enter_text": "type_text",
+    "按键": "press",
+    "press_key": "press",
+    "key_press": "press",
+    "快捷键": "hotkey",
+    "hot_key": "hotkey",
+    "shortcut": "hotkey",
+    "keyboard_shortcut": "hotkey",
+    "完成": "complete",
+    "结束": "complete",
+    "done": "complete",
+    "finished": "complete",
+    "finish": "complete",
+}
+
+
+def normalize_contract_payload(payload: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
+    """Normalize only explicitly safe aliases before strict contract validation."""
+    normalized = dict(payload)
+    action_rule = schema.get("properties", {}).get("action", {})
+    if isinstance(action_rule, dict) and "enum" in action_rule and isinstance(normalized.get("action"), str):
+        raw_action = normalized["action"].strip()
+        token = re.sub(r"[-\s]+", "_", raw_action.casefold())
+        normalized["action"] = _ACTION_ALIASES.get(raw_action, _ACTION_ALIASES.get(token, raw_action))
+    return normalized
 
 
 def validate_contract(payload: dict[str, Any], schema: dict[str, Any]) -> None:

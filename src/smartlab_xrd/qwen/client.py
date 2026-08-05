@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .contracts import validate_contract
+from .contracts import normalize_contract_payload, validate_contract
 from ..domain.errors import SafetyViolation
 
 
@@ -34,7 +34,7 @@ class QwenClient:
         for attempt in range(2):
             try:
                 raw = self._request(content, request_prompt)
-                payload = _decode_payload(raw)
+                payload = normalize_contract_payload(_decode_payload(raw), schema)
                 validate_contract(payload, schema)
                 return payload
             except (SafetyViolation, TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -104,7 +104,8 @@ def _decode_payload(raw: Any) -> dict[str, Any]:
 
 def _response_summary(payload: Any) -> str:
     if isinstance(payload, dict):
-        return f"response_keys={sorted(payload.keys())}"
+        action = f", action={payload['action']!r}" if "action" in payload else ""
+        return f"response_keys={sorted(payload.keys())}{action}"
     return f"response_type={type(payload).__name__}"
 
 
@@ -116,5 +117,6 @@ class StaticQwenClient:
         if not self.responses:
             raise RuntimeError("no static Qwen response left")
         response = self.responses.pop(0)
+        response = normalize_contract_payload(response, schema)
         validate_contract(response, schema)
         return response
