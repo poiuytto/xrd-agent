@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from ..domain.models import Sample, ScanParameters
+from ..domain.models import ActionCommand, Point, Sample, ScanParameters
 from ..safety.kernel import SafetyKernel
 
 
@@ -13,8 +13,7 @@ class SmartLabWorkflow:
     def approve_run(self, sample: Sample, params: ScanParameters, *, verified: bool, cycle: int) -> None:
         self.safety.approve_scan(sample, params, verified=verified, cycle=cycle)
 
-    def run(self, sample: Sample, params: ScanParameters, *, verified: bool, cycle: int, action_id: str, frame_id: str):
+    def run(self, sample: Sample, params: ScanParameters, *, verified: bool, cycle: int, action_id: str, frame_id: str, point: Point):
         self.approve_run(sample, params, verified=verified, cycle=cycle)
-        from ..domain.models import ActionCommand
-        command = ActionCommand(sample.sample_no, action_id, frame_id, "click", permit="run_scan", payload={"verified": True, "authorized": True, "params": params.to_dict()})
+        command = ActionCommand(sample.sample_no, action_id, frame_id, "click", point, permit="run_scan", payload={"verified": True, "authorized": True, "params": params.to_dict()})
         return self.runtime.dispatch(command)

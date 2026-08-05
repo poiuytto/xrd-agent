@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from ..artifacts.store import ArtifactStore
+from ..domain.errors import SafetyViolation
+from ..domain.events import Event
+from ..domain.models import AnalysisResult, Sample, ScanAdvice, ScanParameters
+from ..domain.states import PipelineState
+from ..orchestrator.agent import CycleOutput
+from ..safety.kernel import SafetyKernel
+from .workflow import SmartLabWorkflow
+
+
+class NativePipelineRunner:
+    """Phased real-instrument runner for coarse -> Xtalyst -> fine -> analysis."""
+
+    def __init__(
+        self,
+        *,
+        run_id: str,
+        runtime,
+        ui_loop,
+        smartlab: SmartLabWorkflow,
+        scan_monitor,
+        xtalyst,
+        plan_reviewer,
+        analysis_reviewer,
+        safety: SafetyKernel,
+        artifacts: ArtifactStore,
+        output_root: Path,
+        coarse_parameters: ScanParameters,
+        scan_timeout: float = 3600.0,
+        xtalyst_timeout: float = 900.0,
+        xtalyst_poll_interval: float = 5.0,
+        ui_max_steps: int = 30,
+    ) -> None:
+        self.run_id = run_id
+        self.runtime = runtime
+        self.ui_loop = ui_loop
+        self.smartlab = smartlab
+        self.scan_monitor = scan_monitor
+        self.xtalyst = xtalyst
+        self.plan_reviewer = plan_reviewer
+        self.analysis_reviewer = analysis_reviewer
+        self.safety = safety
+        self.artifacts = artifacts
+        self.output_root = output_root
+        self.coarse_parameters = coarse_parameters
+        self.scan_timeout = scan_timeout
+        self.xtalyst_timeout = xtalyst_timeout
+        self.xtalyst_poll_interval = xtalyst_poll_interval
+        self.ui_max_steps = ui_max_steps
+        self._cycle_number: int | None = None
+        self._cycle_data: dict[str, Any] = {}
+
+    def run_phase(self, phase: PipelineState, cycle: int, sample: Sample) -> Any:
+        if self._cycle_number != cycle:
+            self._cycle_number = cycle
+            self._cycle_data = {}
+            self.safety.validate_sample(sample)
+            cycle_dir = self.output_root / sample.sample_no / f"cycle_{cycle:02d}"
+            cycle_dir.mkdir(parents=True, exist_ok=True)
+            self._cycle_data["cycle_dir"] = cycle_dir
+
+        handlers = {
+            PipelineState.CONFIGURE_COARSE: self._configure_coarse,
+            PipelineState.VERIFY_COARSE: self._verify_coarse,
+            PipelineState.RUN_COARSE: self._run_coarse,
+            PipelineState.WAIT_COARSE_OUTPUT: self._wait_coarse,
+            PipelineState.XTALYST_SURVEY: self._survey,
+            PipelineState.REVIEW_FINE_PLAN: self._review_fine_plan,
+            PipelineState.CONFIGURE_FINE: self._configure_fine,
+            PipelineState.VERIFY_FINE: self._verify_fine,
+            PipelineState.RUN_FINE: self._run_fine,
+            PipelineState.WAIT_FINE_OUTPUT: self._wait_fine,
+            PipelineState.XTALYST_ANALYSIS: self._analyze,
+            PipelineState.REVIEW_ANALYSIS: self._review_analysis,
+        }
+        try:
+            result = handlers[phase](cycle, sample)
+            self._record(phase.value, {"cycle": cycle, "result": _jsonable(result)})
+            return result
+        except Exception as exc:
+            self._record("phase_failed", {"cycle": cycle, "phase": phase.value, "error": str(exc)})
+            raise
+
+    def finish_cycle(self, cycle: int, sample: Sample, phase_results: dict[PipelineState, Any]) -> CycleOutput:
+        analysis = self._cycle_data.get("analysis")
+        review = self._cycle_data.get("analysis_review")
+        coarse_file = self._cycle_data.get("coarse_file")
+        fine_file = self._cycle_data.get("fine_file")
+        if not isinstance(analysis, AnalysisResult) or not isinstance(review, dict) or not coarse_file or not fine_file:
+            raise SafetyViolation("native pipeline cycle did not produce complete artifacts")
+        return CycleOutput(str(coarse_file), str(fine_file), analysis, review)
+
+    def _configure_coarse(self, cycle: int, sample: Sample):
+        path = self._cycle_data["cycle_dir"] / f"{sample.sample_no}_coarse.rasx"
+        params = replace(self.coarse_parameters, output_file=path)
+        self.safety.validate_parameters(params)
+        self._cycle_data["coarse_params"] = params
+        return self._configure(cycle, "coarse", params)
+
+    def _verify_coarse(self, cycle: int, sample: Sample):
+        return self._verify(cycle, "coarse", self._cycle_data["coarse_params"])
+
+    def _run_coarse(self, cycle: int, sample: Sample):
+        return self._run_scan(cycle, sample, "coarse", self._cycle_data["coarse_params"])
+
+    def _wait_coarse(self, cycle: int, sample: Sample):
+        found = self.scan_monitor.wait_for_output(self._cycle_data["coarse_params"].output_file, timeout=self.scan_timeout)
+        self._cycle_data["coarse_file"] = found
+        return str(found)
+
+    def _survey(self, cycle: int, sample: Sample):
+        advice = self.xtalyst.survey(Path(self._cycle_data["coarse_file"]), sample)
+        if not isinstance(advice, ScanAdvice):
+            raise SafetyViolation("Xtalyst survey returned an invalid ScanAdvice")
+        fine_path = self._cycle_data["cycle_dir"] / f"{sample.sample_no}_fine.rasx"
+        fine_params = advice.parameters(fine_path)
+        self.safety.validate_parameters(fine_params)
+        self._cycle_data["advice"] = advice
+        self._cycle_data["fine_params"] = fine_params
+        return advice.to_dict()
+
+    def _review_fine_plan(self, cycle: int, sample: Sample):
+        decision = self.plan_reviewer.review(sample=sample.to_dict(), advice=self._cycle_data["advice"].to_dict())
+        if not decision.get("approved", False):
+            raise SafetyViolation(f"fine scan plan rejected: {decision.get('reason', 'unknown reason')}")
+        self._cycle_data["fine_plan_review"] = decision
+        return decision
+
+    def _configure_fine(self, cycle: int, sample: Sample):
+        return self._configure(cycle, "fine", self._cycle_data["fine_params"])
+
+    def _verify_fine(self, cycle: int, sample: Sample):
+        return self._verify(cycle, "fine", self._cycle_data["fine_params"])
+
+    def _run_fine(self, cycle: int, sample: Sample):
+        return self._run_scan(cycle, sample, "fine", self._cycle_data["fine_params"])
+
+    def _wait_fine(self, cycle: int, sample: Sample):
+        found = self.scan_monitor.wait_for_output(self._cycle_data["fine_params"].output_file, timeout=self.scan_timeout)
+        self._cycle_data["fine_file"] = found
+        return str(found)
+
+    def _analyze(self, cycle: int, sample: Sample):
+        result = self.xtalyst.analyze(Path(self._cycle_data["coarse_file"]), Path(self._cycle_data["fine_file"]), sample)
+        if result.status.casefold() not in {"completed", "complete", "failed", "error", "cancelled"}:
+            result = self.xtalyst.wait(result.job_id, timeout=self.xtalyst_timeout, poll_interval=self.xtalyst_poll_interval)
+        if result.status.casefold() in {"failed", "error", "cancelled"}:
+            raise RuntimeError(f"Xtalyst analysis failed: {result.job_id} ({result.status})")
+        self._cycle_data["analysis"] = result
+        return result.to_dict()
+
+    def _review_analysis(self, cycle: int, sample: Sample):
+        decision = self.analysis_reviewer.review(self._cycle_data["analysis"].to_dict())
+        self._cycle_data["analysis_review"] = decision
+        return decision
+
+    def _configure(self, cycle: int, phase: str, params: ScanParameters):
+        result = self.ui_loop.run(
+            run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:configure",
+            goal=(f"配置 SmartLab 的 {phase} 扫描。必须设置 1D(scan)、Start={params.start}、Stop={params.stop}、"
+                   f"Step={params.step}、Speed={params.speed}，保存文件路径为 {params.output_file}；全部字段可见且写回后才完成。"),
+            max_steps=self.ui_max_steps,
+        )
+        if result.status != "complete":
+            raise SafetyViolation(f"{phase} scan configuration did not complete")
+        return {"status": result.status, "steps": result.steps, "parameters": params.to_dict()}
+
+    def _verify(self, cycle: int, phase: str, params: ScanParameters):
+        result = self.ui_loop.run(
+            run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:verify",
+            goal=(f"只读核验 SmartLab 当前 {phase} 扫描配置，必须逐项确认 1D(scan)、Start={params.start}、"
+                   f"Stop={params.stop}、Step={params.step}、Speed={params.speed} 和保存路径正确；不正确或不确定时不要点击 Run。"),
+            max_steps=self.ui_max_steps,
+        )
+        if result.status != "complete":
+            raise SafetyViolation(f"{phase} scan configuration verification did not complete")
+        self._cycle_data[f"{phase}_verified"] = True
+        return {"status": result.status, "steps": result.steps, "verified": True}
+
+    def _run_scan(self, cycle: int, sample: Sample, phase: str, params: ScanParameters):
+        if self._cycle_data.get(f"{phase}_verified") is not True:
+            raise SafetyViolation(f"{phase} scan cannot run before visual verification")
+        before, plan = self.ui_loop.plan_action(
+            f"只定位 SmartLab 当前窗口中与 {phase} 扫描配置对应的 Run 按钮，不要点击其它控件。返回一个 click 动作。"
+        )
+        target = str(plan.get("target", "")).casefold()
+        if plan.get("action") != "click" or "point" not in plan or not ("run" in target or "运行" in target):
+            raise SafetyViolation("Qwen did not provide a single Run click plan")
+        self.smartlab.approve_run(sample, params, verified=True, cycle=cycle)
+        receipt, verification = self.ui_loop.execute_plan(
+            run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:run",
+            before=before,
+            plan=plan,
+            permit="run_scan",
+            payload_extra={"authorized": True, "verified": True, "params": params.to_dict()},
+        )
+        return {"receipt": receipt.to_dict(), "verification": verification}
+
+    def _record(self, name: str, payload: dict[str, Any]) -> None:
+        self.artifacts.append(Event(f"native_pipeline_{name}", self.run_id, payload))
+        pipeline_dir = self.artifacts.root / "pipeline"
+        index = len(list(pipeline_dir.glob("*.json")))
+        self.artifacts.write_json(f"pipeline/{name}_{index:06d}.json", payload)
+
+
+def _jsonable(value: Any) -> Any:
+    if hasattr(value, "to_dict"):
+        return value.to_dict()
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {key.value if isinstance(key, PipelineState) else str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    return value

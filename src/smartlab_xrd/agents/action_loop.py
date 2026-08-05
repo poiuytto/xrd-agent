@@ -26,27 +26,43 @@ class UIActionLoop:
     def run(self, *, run_id: str, goal: str, max_steps: int = 20) -> UIActionLoopResult:
         history: list[dict[str, Any]] = []
         for step in range(1, max_steps + 1):
-            before = self.runtime.observe()
-            state = self.vision.observe(before)
-            plan = self.planner.plan(before, goal, state)
+            before, plan = self.plan_action(goal)
             if plan["action"] == "complete":
                 return UIActionLoopResult("complete", step - 1, history)
-            command = self._command(run_id, step, before, plan)
-            receipt = self.runtime.dispatch(command)
-            after = Observation.from_dict(receipt.evidence["after"])
-            verification = self.verifier.verify(before, after, plan["expected_effect"])
+            receipt, verification = self.execute_plan(
+                run_id=f"{run_id}:action_{step:06d}",
+                before=before,
+                plan=plan,
+            )
             record = {"step": step, "plan": plan, "receipt": receipt.to_dict(), "verification": verification}
             history.append(record)
             if not verification.get("satisfied", False):
                 raise SafetyViolation(f"UI postcondition failed: {verification.get('reason', 'unknown reason')}")
         raise SafetyViolation(f"UI action loop exceeded max_steps={max_steps}")
 
+    def plan_action(self, goal: str):
+        before = self.runtime.observe()
+        state = self.vision.observe(before)
+        return before, self.planner.plan(before, goal, state)
+
+    def execute_plan(self, *, run_id: str, before: Observation, plan: dict[str, Any], permit: str = "low_risk_ui_action", payload_extra: dict[str, Any] | None = None):
+        if plan["action"] == "complete":
+            raise SafetyViolation("cannot execute a complete plan")
+        command = self._command(run_id, before, plan, permit=permit, payload_extra=payload_extra)
+        receipt = self.runtime.dispatch(command)
+        after = Observation.from_dict(receipt.evidence["after"])
+        verification = self.verifier.verify(before, after, plan["expected_effect"])
+        if not verification.get("satisfied", False):
+            raise SafetyViolation(f"UI postcondition failed: {verification.get('reason', 'unknown reason')}")
+        return receipt, verification
+
     @staticmethod
-    def _command(run_id: str, step: int, observation: Observation, plan: dict[str, Any]) -> ActionCommand:
+    def _command(run_id: str, observation: Observation, plan: dict[str, Any], *, permit: str, payload_extra: dict[str, Any] | None = None) -> ActionCommand:
         point = Point.from_dict(plan["point"]) if "point" in plan else None
         action = plan["action"]
         payload: dict[str, Any] = {}
         for key in ("text", "key", "keys"):
             if key in plan:
                 payload[key] = plan[key]
-        return ActionCommand(run_id, f"action_{step:06d}", observation.frame_id, action, point, payload=payload)
+        payload.update(payload_extra or {})
+        return ActionCommand(run_id, run_id, observation.frame_id, action, point, permit=permit, payload=payload)

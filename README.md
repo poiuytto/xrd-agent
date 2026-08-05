@@ -38,6 +38,21 @@ python -m smartlab_xrd.cli native-goal `
 
 默认使用 Qwen3.6 endpoint `http://118.145.32.160:21280/v1/chat/completions`，请求参数为 `max_tokens=1024`、`temperature=0.7`、`enable_thinking=false`；也可以用 `--endpoint` 覆盖。该入口每次只执行一个原子动作，并在下一帧独立验证；它不会授予 Qwen `Run` 权限。扫描启动必须由业务层在参数读回验证和 Safety Kernel 审批后发出 `run_scan` permit。
 
+真实闭环入口为 `native-run`：
+
+```powershell
+python -m smartlab_xrd.cli native-run `
+  --run-id run_S01_001 `
+  --appointment-no A01 `
+  --project-no P01 `
+  --sample-no S01 `
+  --elements Al,O `
+  --xtalyst-url https://app.xtalyst.com `
+  --artifact-dir .\artifacts
+```
+
+该命令会逐状态执行粗扫、等待文件、Xtalyst survey、精扫、分析轮询和 Qwen review；输出位于 `artifacts/outputs/<sample>/cycle_NN/`。首次上机必须先用 `native-check`，并将 `--xtalyst-url` 替换为实际服务地址。
+
 ## 生产安全边界
 
 生产代码不接受全屏坐标。Planner 只能输出 `frame_norm`，Runtime 在执行前重新核对对应 frame 的窗口矩形、前台状态、遮挡比例和 permit。`Run` 需要同时满足 `verified=True` 与 Safety Kernel 的 `run_scan` 审批；过期 frame、重复但参数不同的 action、遮挡和不确定状态都会拒绝或安全停止。

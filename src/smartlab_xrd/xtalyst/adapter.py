@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+import re
 from pathlib import Path
 from typing import Any
 
@@ -9,17 +11,25 @@ from .models import JobResult
 
 
 class XtalystAdapter:
-    def __init__(self, transport, jobs: JobStore) -> None:
+    def __init__(self, transport, jobs: JobStore, *, survey_timeout: float = 300.0, survey_poll_interval: float = 2.0) -> None:
         self.transport, self.jobs = transport, jobs
+        self.survey_timeout, self.survey_poll_interval = survey_timeout, survey_poll_interval
 
     def survey(self, coarse_file: Path, sample_prior: Sample) -> ScanAdvice:
         key = f"survey:{coarse_file.resolve()}"
         previous = self.jobs.load().get(key)
         if previous:
             return ScanAdvice(**previous)
-        response = self.transport.request("POST", "/scan-advisor", payload={"sample": sample_prior.to_dict()}, files={"coarse_file": coarse_file}, idempotency_key=key)
+        response = self.transport.request(
+            "POST", "/api/coarse_survey",
+            payload={"elemental_prior": ",".join(sample_prior.elements), "target_crystal_system": sample_prior.crystal_system or ""},
+            files={"intensity_csv": coarse_file}, idempotency_key=key,
+        )
         payload = response.payload
-        advice = ScanAdvice(coarse_id=str(payload["coarse_id"]), scan_mode=str(payload.get("scan_mode", "1D_scan")), start=float(payload["start"]), stop=float(payload["stop"]), step=float(payload["step"]), speed=float(payload["speed"]), raw=payload)
+        status = str(payload.get("status", "ok")).casefold()
+        if status not in {"ok", "complete", "completed", "done"}:
+            payload = self._wait_coarse_survey(str(payload["coarse_id"]))
+        advice = self._advice_from_payload(payload)
         self.jobs.put(key, advice.to_dict())
         return advice
 
@@ -28,15 +38,89 @@ class XtalystAdapter:
         previous = self.jobs.load().get(key)
         if previous:
             return AnalysisResult(**previous)
-        response = self.transport.request("POST", "/analysis", payload={"sample": sample_prior.to_dict()}, files={"coarse_file": coarse_file, "fine_file": fine_file}, idempotency_key=key)
+        survey = self.jobs.load().get(f"survey:{coarse_file.resolve()}", {})
+        raw_survey = survey.get("raw", {}) if isinstance(survey, dict) else {}
+        candidate = raw_survey.get("candidate", {}) if isinstance(raw_survey, dict) else {}
+        if not isinstance(candidate, dict):
+            candidate = {}
+        formula = str(candidate.get("formula") or "")
+        crystal_system = str(candidate.get("crystal_system") or sample_prior.crystal_system or "")
+        response = self.transport.request(
+            "POST", "/api/jobs",
+            payload={
+                "pipeline_mode": "single", "from_coarse": "1", "stage1_mode": "hybrid" if formula else "cpicann",
+                "wavelength": "1.5418", "formula": formula, "target_crystal_system": crystal_system,
+                "author_lattice": "", "manual_mp_id": str(candidate.get("mp_id") or ""), "iter_max": "200",
+                "elemental_prior": ",".join(sample_prior.elements),
+            },
+            files={"intensity_csv": fine_file}, idempotency_key=key,
+        )
         payload = response.payload
-        result = AnalysisResult(job_id=str(payload["job_id"]), status=str(payload.get("status", "submitted")), verdict=payload.get("overall_verdict"), rwp=_number(payload.get("rwp")), formula=payload.get("formula"), space_group=payload.get("space_group"), recommendation=payload.get("recommendation"), raw=payload)
+        result = self._analysis_from_payload(str(payload["job_id"]), str(payload.get("status", "submitted")), payload)
         self.jobs.put(key, result.to_dict())
         return result
 
     def resume(self, job_id: str) -> JobResult:
-        response = self.transport.request("GET", f"/jobs/{job_id}", idempotency_key=f"resume:{job_id}")
+        response = self.transport.request("GET", f"/api/jobs/{job_id}", idempotency_key=f"resume:{job_id}")
         return JobResult(job_id=job_id, status=str(response.payload.get("status", "unknown")), payload=response.payload)
+
+    def wait(self, job_id: str, *, timeout: float = 900.0, poll_interval: float = 5.0) -> AnalysisResult:
+        deadline = time.monotonic() + timeout
+        terminal = {"done", "completed", "complete", "success", "succeeded", "failed", "error", "cancelled"}
+        while True:
+            job = self.resume(job_id)
+            status = job.status.casefold()
+            if status in terminal:
+                result_response = self.transport.request("GET", f"/api/jobs/{job_id}/result", idempotency_key=f"result:{job_id}")
+                return self._analysis_from_payload(job_id, job.status, result_response.payload)
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Xtalyst job timed out: {job_id}")
+            time.sleep(poll_interval)
+
+    @staticmethod
+    def _analysis_from_payload(job_id: str, status: str, payload: dict[str, Any]) -> AnalysisResult:
+        output = payload.get("pipeline_output") or payload
+        return AnalysisResult(
+            job_id=job_id,
+            status=status,
+            verdict=output.get("overall_verdict"),
+            rwp=_number(output.get("rwp")),
+            formula=output.get("formula"),
+            space_group=output.get("space_group"),
+            recommendation=output.get("recommendation"),
+            raw=payload,
+        )
+
+    def _wait_coarse_survey(self, coarse_id: str) -> dict[str, Any]:
+        deadline = time.monotonic() + self.survey_timeout
+        while True:
+            response = self.transport.request("GET", f"/api/coarse_survey/{coarse_id}", idempotency_key=f"survey-status:{coarse_id}")
+            payload = response.payload
+            status = str(payload.get("status", "")).casefold()
+            if status in {"ok", "complete", "completed", "done"}:
+                return payload
+            if status in {"failed", "error", "cancelled"}:
+                raise RuntimeError(f"Xtalyst coarse survey failed: {coarse_id} ({status})")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Xtalyst coarse survey timed out: {coarse_id}")
+            time.sleep(self.survey_poll_interval)
+
+    @staticmethod
+    def _advice_from_payload(payload: dict[str, Any]) -> ScanAdvice:
+        advisor = payload.get("scan_advisor") or payload.get("scan_advisor_report") or {}
+        cli = str(advisor.get("cli") or advisor.get("parsed_cli_flags") or "")
+        values: dict[str, Any] = {"scan_mode": "1D_scan", "start": 10.0, "stop": 90.0, "step": 0.02, "speed": 4.0}
+        for name, cast in (("scan_mode", str), ("start", float), ("stop", float), ("step", float), ("speed", float)):
+            match = re.search(rf"--{name}\s+(\S+)", cli)
+            if match:
+                values[name] = cast(match.group(1))
+        recommended = advisor.get("recommended") or {}
+        for name in ("start", "stop", "speed"):
+            if recommended.get(name) is not None:
+                values[name] = float(recommended[name])
+        if recommended.get("step_advisory") is not None and "--step" not in cli:
+            values["step"] = float(recommended["step_advisory"])
+        return ScanAdvice(str(payload["coarse_id"]), values["scan_mode"], values["start"], values["stop"], values["step"], values["speed"], raw=payload)
 
 
 def _number(value: Any) -> float | None:

@@ -1,0 +1,79 @@
+from pathlib import Path
+
+from smartlab_xrd.artifacts.store import ArtifactStore
+from smartlab_xrd.domain.models import ActionReceipt, AnalysisResult, Sample, ScanAdvice, ScanParameters
+from smartlab_xrd.orchestrator.agent import OrchestratorAgent
+from smartlab_xrd.orchestrator.checkpoints import CheckpointStore
+from smartlab_xrd.safety.kernel import SafetyKernel
+from smartlab_xrd.smartlab.native_pipeline import NativePipelineRunner
+from smartlab_xrd.smartlab.scan_monitor import ScanMonitor
+from smartlab_xrd.smartlab.workflow import SmartLabWorkflow
+
+
+class FakeUiLoop:
+    def __init__(self):
+        self.goals = []
+
+    def run(self, *, run_id, goal, max_steps):
+        self.goals.append((run_id, goal))
+        return type("Result", (), {"status": "complete", "steps": 1})()
+
+    def plan_action(self, goal):
+        from smartlab_xrd.domain.models import Observation
+        self.goals.append(("plan", goal))
+        return Observation("frame-run", "frame.png", (0, 0, 100, 100), 1, (0, 0, 100, 100), 96, True, 0.0), {
+            "action": "click", "target": "Run", "point": {"space": "frame_norm", "x": 0.5, "y": 0.5},
+            "expected_effect": "scan starts", "confidence": 0.99,
+        }
+
+    def execute_plan(self, *, run_id, before, plan, permit, payload_extra):
+        return ActionReceipt(run_id, "ok", before.frame_id, "frame-after", (50, 50), evidence={"permit": permit, "payload": payload_extra}), {"satisfied": True, "reason": "scan started"}
+
+
+class FakeMonitor:
+    def wait_for_output(self, expected: Path, timeout: float):
+        expected.parent.mkdir(parents=True, exist_ok=True)
+        expected.write_text("rasx", encoding="utf-8")
+        return expected
+
+
+class FakeXtalyst:
+    def survey(self, coarse_file, sample):
+        return ScanAdvice("coarse-1", "1D_scan", 10.0, 30.0, 0.02, 10.0)
+
+    def analyze(self, coarse_file, fine_file, sample):
+        return AnalysisResult("job-1", "completed", "accepted", 8.0, "Al2O3", "R-3c", "complete")
+
+
+class FakePlanReview:
+    def review(self, *, sample, advice):
+        return {"approved": True, "confidence": 0.99, "reason": "safe"}
+
+
+class FakeAnalysisReview:
+    def review(self, result):
+        return {"decision": "complete", "confidence": 0.99, "reason": "accepted"}
+
+
+def test_native_pipeline_runs_each_state_and_completes(tmp_path: Path):
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    safety = SafetyKernel()
+    runner = NativePipelineRunner(
+        run_id="run-1",
+        runtime=None,
+        ui_loop=FakeUiLoop(),
+        smartlab=SmartLabWorkflow(None, safety),
+        scan_monitor=FakeMonitor(),
+        xtalyst=FakeXtalyst(),
+        plan_reviewer=FakePlanReview(),
+        analysis_reviewer=FakeAnalysisReview(),
+        safety=safety,
+        artifacts=artifacts,
+        output_root=tmp_path / "outputs",
+        coarse_parameters=ScanParameters("1D_scan", 5.0, 40.0, 0.02, 10.0),
+    )
+    outcome = OrchestratorAgent(safety, artifacts, CheckpointStore(tmp_path / "checkpoints")).run_sample("run-1", Sample("A", "P", "S"), runner)
+    assert outcome["state"] == "COMPLETE"
+    assert (tmp_path / "outputs" / "S" / "cycle_01" / "S_coarse.rasx").exists()
+    assert (tmp_path / "outputs" / "S" / "cycle_01" / "S_fine.rasx").exists()
+    assert len(list((tmp_path / "artifacts" / "pipeline").glob("*.json"))) >= 12

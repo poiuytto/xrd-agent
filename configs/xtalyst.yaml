@@ -1,5 +1,5 @@
-base_url: http://127.0.0.1:8080
-timeout_seconds: 30
+base_url: https://app.xtalyst.com
+timeout_seconds: 120
 retry_attempts: 3
 *** Add File: D:/Coding/LABXRD/smartlab-xrd-agent/configs/samples.example.yaml
 samples:

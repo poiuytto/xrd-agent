@@ -5,12 +5,14 @@ import json
 from pathlib import Path
 
 from .artifacts.store import ArtifactStore
+from .agents.analysis_review import AnalysisReviewAgent
 from .domain.events import Event
 from .agents.action_loop import UIActionLoop
+from .agents.scan_plan_review import ScanPlanReviewAgent
 from .agents.ui_planner import UIPlannerAgent
 from .agents.ui_verifier import UIVerifierAgent
 from .agents.vision_state import VisionStateAgent
-from .domain.models import AnalysisResult, Sample
+from .domain.models import AnalysisResult, Sample, ScanParameters
 from .orchestrator.agent import CycleOutput, OrchestratorAgent
 from .orchestrator.checkpoints import CheckpointStore
 from .runtime.capture import CaptureProvider
@@ -19,6 +21,13 @@ from .runtime.host import build_windows_runtime
 from .qwen.client import DEFAULT_QWEN_ENDPOINT, DEFAULT_QWEN_MODEL, QwenClient
 from .runtime.windows import StaticWindowProvider, WindowSnapshot
 from .safety.kernel import SafetyKernel
+from .smartlab.goals import CyclePolicy
+from .smartlab.native_pipeline import NativePipelineRunner
+from .smartlab.scan_monitor import ScanMonitor
+from .smartlab.workflow import SmartLabWorkflow
+from .xtalyst.adapter import XtalystAdapter
+from .xtalyst.jobs import JobStore
+from .xtalyst.transport import HttpTransport, RetryPolicy
 
 
 def build_demo_runtime(root: Path) -> RuntimeV2:
@@ -70,6 +79,40 @@ def native_goal(root: Path, target_window: str, endpoint: str, model: str, goal:
     return {"status": result.status, "steps": result.steps, "history": result.history}
 
 
+def native_run(args) -> dict:
+    root = args.artifact_dir
+    root.mkdir(parents=True, exist_ok=True)
+    elements = tuple(item.strip() for item in args.elements.split(",") if item.strip())
+    sample = Sample(args.appointment_no, args.project_no, args.sample_no, elements, args.crystal_system or None)
+    runtime = build_windows_runtime(root, title_contains=args.target_window)
+    qwen = QwenClient(args.endpoint, model=args.model, timeout=args.qwen_timeout)
+    ui_loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen))
+    safety = SafetyKernel(max_cycles=args.max_cycles)
+    artifacts = ArtifactStore(root)
+    transport = HttpTransport(args.xtalyst_url, root / "xtalyst", RetryPolicy(attempts=args.xtalyst_attempts, timeout_seconds=args.xtalyst_timeout))
+    xtalyst = XtalystAdapter(transport, JobStore(root / "xtalyst" / "jobs.json"))
+    runner = NativePipelineRunner(
+        run_id=args.run_id,
+        runtime=runtime,
+        ui_loop=ui_loop,
+        smartlab=SmartLabWorkflow(runtime, safety),
+        scan_monitor=ScanMonitor(),
+        xtalyst=xtalyst,
+        plan_reviewer=ScanPlanReviewAgent(qwen),
+        analysis_reviewer=AnalysisReviewAgent(qwen),
+        safety=safety,
+        artifacts=artifacts,
+        output_root=root / "outputs",
+        coarse_parameters=ScanParameters("1D_scan", args.coarse_start, args.coarse_stop, args.coarse_step, args.coarse_speed),
+        scan_timeout=args.scan_timeout,
+        xtalyst_timeout=args.xtalyst_job_timeout,
+        xtalyst_poll_interval=args.xtalyst_poll_interval,
+        ui_max_steps=args.ui_max_steps,
+    )
+    orchestrator = OrchestratorAgent(safety, artifacts, CheckpointStore(root / "checkpoints"), CyclePolicy(max_cycles=args.max_cycles))
+    return orchestrator.run_sample(args.run_id, sample, runner)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="smartlab-xrd")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -85,6 +128,30 @@ def main(argv: list[str] | None = None) -> int:
     goal_parser.add_argument("--model", default=DEFAULT_QWEN_MODEL)
     goal_parser.add_argument("--goal", required=True)
     goal_parser.add_argument("--max-steps", type=int, default=20)
+    run_parser = sub.add_parser("native-run", help="run the real coarse -> Xtalyst -> fine -> analysis state machine")
+    run_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
+    run_parser.add_argument("--target-window", default="SmartLab Studio")
+    run_parser.add_argument("--endpoint", default=DEFAULT_QWEN_ENDPOINT)
+    run_parser.add_argument("--model", default=DEFAULT_QWEN_MODEL)
+    run_parser.add_argument("--xtalyst-url", default="https://app.xtalyst.com")
+    run_parser.add_argument("--run-id", required=True)
+    run_parser.add_argument("--appointment-no", required=True)
+    run_parser.add_argument("--project-no", required=True)
+    run_parser.add_argument("--sample-no", required=True)
+    run_parser.add_argument("--elements", default="")
+    run_parser.add_argument("--crystal-system", default="")
+    run_parser.add_argument("--coarse-start", type=float, default=5.0)
+    run_parser.add_argument("--coarse-stop", type=float, default=120.0)
+    run_parser.add_argument("--coarse-step", type=float, default=0.01)
+    run_parser.add_argument("--coarse-speed", type=float, default=20.0)
+    run_parser.add_argument("--max-cycles", type=int, default=3)
+    run_parser.add_argument("--scan-timeout", type=float, default=3600.0)
+    run_parser.add_argument("--xtalyst-job-timeout", type=float, default=900.0)
+    run_parser.add_argument("--xtalyst-poll-interval", type=float, default=5.0)
+    run_parser.add_argument("--xtalyst-attempts", type=int, default=3)
+    run_parser.add_argument("--xtalyst-timeout", type=float, default=120.0)
+    run_parser.add_argument("--qwen-timeout", type=float, default=300.0)
+    run_parser.add_argument("--ui-max-steps", type=int, default=30)
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -93,6 +160,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(native_check(args.artifact_dir, args.target_window), ensure_ascii=False, indent=2))
         elif args.command == "native-goal":
             print(json.dumps(native_goal(args.artifact_dir, args.target_window, args.endpoint, args.model, args.goal, args.max_steps), ensure_ascii=False, indent=2))
+        elif args.command == "native-run":
+            print(json.dumps(native_run(args), ensure_ascii=False, indent=2))
     except RuntimeError as exc:
         parser.error(str(exc))
     return 0

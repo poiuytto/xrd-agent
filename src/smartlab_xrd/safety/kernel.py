@@ -17,6 +17,9 @@ class SafetyKernel:
         if any(not value or value in {".", ".."} or ".." in value or any(char in value for char in '\\/:*?"<>|') for value in values):
             raise SafetyViolation("sample identifiers contain unsafe path characters")
 
+    def validate_parameters(self, params: ScanParameters) -> None:
+        validate_scan(params, self.limits)
+
     def approve_scan(self, sample: Sample, params: ScanParameters, *, verified: bool, cycle: int) -> None:
         self.validate_sample(sample)
         if cycle < 1 or cycle > self.max_cycles:

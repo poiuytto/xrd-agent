@@ -19,6 +19,11 @@ ANALYSIS_REVIEW_SCHEMA = {
     "required": ["decision", "confidence", "reason"],
     "properties": {"decision": {"type": "string", "enum": ["complete", "repeat_cycle", "manual_review"]}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}, "reason": {"type": "string"}},
 }
+SCAN_PLAN_REVIEW_SCHEMA = {
+    "type": "object",
+    "required": ["approved", "confidence", "reason"],
+    "properties": {"approved": {"type": "boolean"}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}, "reason": {"type": "string"}},
+}
 
 
 def validate_contract(payload: dict[str, Any], schema: dict[str, Any]) -> None:

@@ -58,10 +58,17 @@ class OrchestratorAgent:
 
     def _run_cycle_states(self, machine: StateMachine, run_id: str, cycle: int, sample: Sample, runner: Callable[[int, Sample, PipelineState], CycleOutput]) -> CycleOutput:
         phases = [PipelineState.CONFIGURE_COARSE, PipelineState.VERIFY_COARSE, PipelineState.RUN_COARSE, PipelineState.WAIT_COARSE_OUTPUT, PipelineState.XTALYST_SURVEY, PipelineState.REVIEW_FINE_PLAN, PipelineState.CONFIGURE_FINE, PipelineState.VERIFY_FINE, PipelineState.RUN_FINE, PipelineState.WAIT_FINE_OUTPUT, PipelineState.XTALYST_ANALYSIS, PipelineState.REVIEW_ANALYSIS]
+        phase_runner = getattr(runner, "run_phase", None)
+        phase_results: dict[PipelineState, Any] = {}
         for phase in phases:
             machine.transition(phase)
             self._record(run_id, "state_changed", {"cycle": cycle, "state": phase.value})
             self._checkpoint(run_id, machine, cycle)
+            if phase_runner is not None:
+                phase_results[phase] = phase_runner(phase, cycle, sample)
+        finish_cycle = getattr(runner, "finish_cycle", None)
+        if finish_cycle is not None:
+            return finish_cycle(cycle, sample, phase_results)
         return runner(cycle, sample, machine.state)
 
     def _record(self, run_id: str, name: str, payload: dict[str, Any]) -> None:
