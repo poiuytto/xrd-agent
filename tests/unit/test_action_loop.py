@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from smartlab_xrd.agents.action_loop import UIActionLoop
 from smartlab_xrd.agents.ui_planner import UIPlannerAgent
+from smartlab_xrd.agents.ui_verifier import UIVerifierAgent
 from smartlab_xrd.domain.models import ActionCommand, Observation
 from smartlab_xrd.qwen.client import StaticQwenClient
 from smartlab_xrd.runtime.capture import CaptureProvider
@@ -71,3 +72,18 @@ def test_action_loop_uses_semantic_locator_before_qwen(tmp_path: Path):
     assert before.frame_id == "frame_000001"
     assert plan["target"] == "Run"
     assert plan["point"]["space"] == "frame_norm"
+
+
+def test_ui_verifier_converts_observation_image_to_path(tmp_path: Path):
+    class Qwen:
+        image = None
+
+        def complete(self, *, prompt, image, schema):
+            self.image = image
+            return {"satisfied": True, "confidence": 0.99, "reason": "ok"}
+
+    qwen = Qwen()
+    result = UIVerifierAgent(qwen).verify(None, SimpleNamespace(image=str(tmp_path / "after.png")), "done")
+
+    assert result["satisfied"] is True
+    assert qwen.image == tmp_path / "after.png"
