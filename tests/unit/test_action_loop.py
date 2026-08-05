@@ -1,0 +1,32 @@
+from pathlib import Path
+
+from smartlab_xrd.agents.action_loop import UIActionLoop
+from smartlab_xrd.agents.ui_planner import UIPlannerAgent
+from smartlab_xrd.domain.models import ActionCommand, Observation
+from smartlab_xrd.qwen.client import StaticQwenClient
+from smartlab_xrd.runtime.capture import CaptureProvider
+from smartlab_xrd.runtime.executor import DryRunBackend, RuntimeV2
+from smartlab_xrd.runtime.windows import StaticWindowProvider, WindowSnapshot
+
+
+class StaticVision:
+    def observe(self, observation):
+        return {"screen": "general_measurement", "controls": {}, "blocking_modal": None, "confidence": 0.99}
+
+
+class StaticVerifier:
+    def verify(self, before, after, expected_effect):
+        return {"satisfied": True, "confidence": 0.99, "reason": expected_effect}
+
+
+def test_qwen_action_loop_dispatches_and_verifies_one_action(tmp_path: Path):
+    windows = StaticWindowProvider(WindowSnapshot(1, (0, 0, 1000, 800)))
+    runtime = RuntimeV2(CaptureProvider(tmp_path, windows), windows, DryRunBackend())
+    qwen = StaticQwenClient([
+        {"action": "click", "target": "save", "point": {"space": "frame_norm", "x": 0.1, "y": 0.2}, "expected_effect": "save checked", "confidence": 0.99},
+        {"action": "complete", "target": "goal", "expected_effect": "done", "confidence": 0.99},
+    ])
+    result = UIActionLoop(runtime, StaticVision(), UIPlannerAgent(qwen), StaticVerifier()).run(run_id="run", goal="check save")
+    assert result.status == "complete"
+    assert result.steps == 1
+    assert result.history[0]["receipt"]["status"] == "ok"

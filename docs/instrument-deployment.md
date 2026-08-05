@@ -1,3 +1,3 @@
 # Instrument deployment
 
-Install this package on the instrument host and provide concrete implementations for window enumeration, capture and input dispatch. The bundled CLI and backend are dry-run only. A deployment must keep artifacts for frames, actions, scan parameters, files and Xtalyst traces.
+Install this package on the Windows instrument host with `python -m pip install -e ".[windows]"`. The real host runtime is created by `build_windows_runtime()` and uses Win32 window enumeration, Pillow window capture, and native `SendInput`; it does not require the legacy GUI Runtime process. Run `native-check` first; it must find the expected SmartLab title and produce a frame without sending input. A deployment must keep artifacts for frames, actions, scan parameters, files and Xtalyst traces. Run scans only after instrument-specific no-measurement and short-range acceptance.

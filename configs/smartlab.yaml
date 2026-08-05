@@ -1,3 +1,4 @@
 target_window: SmartLab Studio
-dry_run: true
+dry_run: false
 max_occlusion_ratio: 0.0
+artifact_dir: ./artifacts

@@ -11,8 +11,8 @@ UI_STATE_SCHEMA = {
 }
 ACTION_SCHEMA = {
     "type": "object",
-    "required": ["action", "target", "point", "expected_effect", "confidence"],
-    "properties": {"action": {"type": "string"}, "target": {"type": "string"}, "point": {"type": "object"}, "expected_effect": {"type": "string"}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}},
+    "required": ["action", "target", "expected_effect", "confidence"],
+    "properties": {"action": {"type": "string", "enum": ["click", "double_click", "type_text", "press", "hotkey", "complete"]}, "target": {"type": "string"}, "point": {"type": "object"}, "expected_effect": {"type": "string"}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}, "text": {"type": "string"}, "key": {"type": "string"}, "keys": {"type": "array"}},
 }
 ANALYSIS_REVIEW_SCHEMA = {
     "type": "object",

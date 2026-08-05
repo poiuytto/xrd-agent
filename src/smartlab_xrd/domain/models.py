@@ -56,6 +56,20 @@ class Observation:
     def to_dict(self) -> dict[str, Any]:
         return _json(asdict(self))
 
+    @classmethod
+    def from_dict(cls, value: dict[str, Any]) -> "Observation":
+        return cls(
+            frame_id=str(value["frame_id"]),
+            image=str(value["image"]),
+            capture_rect_px=tuple(int(item) for item in value["capture_rect_px"]),
+            window_handle=int(value["window_handle"]) if value.get("window_handle") is not None else None,
+            window_rect_px=tuple(int(item) for item in value["window_rect_px"]),
+            dpi=int(value["dpi"]),
+            foreground=bool(value["foreground"]),
+            occlusion_ratio=float(value["occlusion_ratio"]),
+            target=str(value.get("target", "smartlab")),
+        )
+
 
 @dataclass(frozen=True)
 class ActionCommand:

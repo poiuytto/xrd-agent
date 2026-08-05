@@ -15,12 +15,29 @@
 
 ```powershell
 cd smartlab-xrd-agent
-python -m pip install -e .
+python -m pip install -e ".[windows]"
 python -m smartlab_xrd.cli demo --artifact-dir .artifacts
 python -m pytest
 ```
 
-`demo` 不接触真实桌面或网络，会运行一个完整的 dry-run 闭环并写入截图占位、动作、参数和事件轨迹。真实部署需要提供 `RuntimeBackend`、Qwen client 和 Xtalyst endpoint；这些边界都可以独立替换。
+`demo` 不接触真实桌面或网络，会运行一个完整的 dry-run 闭环并写入截图占位、动作、参数和事件轨迹。仪器主机上可先运行以下无输入探测：
+
+```powershell
+python -m smartlab_xrd.cli native-check --target-window "SmartLab Studio" --artifact-dir .\artifacts
+```
+
+`native-check` 会枚举真实窗口并截取当前 frame，但不会点击。真实控制使用本项目的 `build_windows_runtime()`、Windows 原生 `SendInput` 和 Pillow 截图，不启动旧 GUI Runtime。接入实际工作流前必须完成无测量 GUI 验收和低风险短扫描验收。
+
+低风险 GUI 操作可以通过 Qwen 闭环执行：
+
+```powershell
+python -m smartlab_xrd.cli native-goal `
+  --endpoint http://127.0.0.1:8000/v1/chat/completions `
+  --goal "打开 General Measurement 并确认当前窗口没有阻塞弹窗" `
+  --target-window "SmartLab Studio"
+```
+
+该入口每次只执行一个原子动作，并在下一帧独立验证；它不会授予 Qwen `Run` 权限。扫描启动必须由业务层在参数读回验证和 Safety Kernel 审批后发出 `run_scan` permit。
 
 ## 生产安全边界
 

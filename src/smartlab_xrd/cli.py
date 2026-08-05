@@ -5,11 +5,18 @@ import json
 from pathlib import Path
 
 from .artifacts.store import ArtifactStore
+from .domain.events import Event
+from .agents.action_loop import UIActionLoop
+from .agents.ui_planner import UIPlannerAgent
+from .agents.ui_verifier import UIVerifierAgent
+from .agents.vision_state import VisionStateAgent
 from .domain.models import AnalysisResult, Sample
 from .orchestrator.agent import CycleOutput, OrchestratorAgent
 from .orchestrator.checkpoints import CheckpointStore
 from .runtime.capture import CaptureProvider
 from .runtime.executor import DryRunBackend, RuntimeV2
+from .runtime.host import build_windows_runtime
+from .qwen.client import QwenClient
 from .runtime.windows import StaticWindowProvider, WindowSnapshot
 from .safety.kernel import SafetyKernel
 
@@ -44,14 +51,47 @@ def demo(root: Path) -> dict:
     return agent.run_sample("run_demo", sample, cycle_runner)
 
 
+def native_check(root: Path, target_window: str) -> dict:
+    runtime = build_windows_runtime(root, title_contains=target_window)
+    observation = runtime.observe(target_window)
+    return observation.to_dict()
+
+
+def native_goal(root: Path, target_window: str, endpoint: str, model: str, goal: str, max_steps: int) -> dict:
+    runtime = build_windows_runtime(root, title_contains=target_window)
+    qwen = QwenClient(endpoint, model=model)
+    loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen))
+    result = loop.run(run_id="native_goal", goal=goal, max_steps=max_steps)
+    artifacts = ArtifactStore(root)
+    for item in result.history:
+        action_id = item["receipt"]["action_id"]
+        artifacts.write_json(f"actions/{action_id}.json", item)
+        artifacts.append(Event("ui_action_verified", "native_goal", item))
+    return {"status": result.status, "steps": result.steps, "history": result.history}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="smartlab-xrd")
     sub = parser.add_subparsers(dest="command", required=True)
     demo_parser = sub.add_parser("demo", help="run a no-hardware closed-loop demo")
     demo_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
+    check_parser = sub.add_parser("native-check", help="capture and inspect the live SmartLab window without sending input")
+    check_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
+    check_parser.add_argument("--target-window", default="SmartLab Studio")
+    goal_parser = sub.add_parser("native-goal", help="run a low-risk Qwen observe-plan-act-verify loop on the live window")
+    goal_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
+    goal_parser.add_argument("--target-window", default="SmartLab Studio")
+    goal_parser.add_argument("--endpoint", required=True)
+    goal_parser.add_argument("--model", default="Qwen3.6-27B")
+    goal_parser.add_argument("--goal", required=True)
+    goal_parser.add_argument("--max-steps", type=int, default=20)
     args = parser.parse_args(argv)
     if args.command == "demo":
         print(json.dumps(demo(args.artifact_dir), ensure_ascii=False, indent=2))
+    elif args.command == "native-check":
+        print(json.dumps(native_check(args.artifact_dir, args.target_window), ensure_ascii=False, indent=2))
+    elif args.command == "native-goal":
+        print(json.dumps(native_goal(args.artifact_dir, args.target_window, args.endpoint, args.model, args.goal, args.max_steps), ensure_ascii=False, indent=2))
     return 0
 
 

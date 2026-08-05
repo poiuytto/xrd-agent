@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import base64
+import mimetypes
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -15,7 +17,9 @@ class QwenClient:
     def complete(self, *, prompt: str, image: Path | None = None, schema: dict[str, Any]) -> dict[str, Any]:
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
         if image:
-            content.append({"type": "image", "path": str(image)})
+            encoded = base64.b64encode(image.read_bytes()).decode("ascii")
+            mime = mimetypes.guess_type(image.name)[0] or "image/png"
+            content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
         body = {"model": self.model, "messages": [{"role": "user", "content": content}], "response_format": {"type": "json_object"}}
         request = urllib.request.Request(self.endpoint, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
         with urllib.request.urlopen(request, timeout=self.timeout) as response:
