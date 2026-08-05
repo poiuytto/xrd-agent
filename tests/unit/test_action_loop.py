@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 from smartlab_xrd.agents.action_loop import UIActionLoop
 from smartlab_xrd.agents.ui_planner import UIPlannerAgent
@@ -30,3 +31,20 @@ def test_qwen_action_loop_dispatches_and_verifies_one_action(tmp_path: Path):
     assert result.status == "complete"
     assert result.steps == 1
     assert result.history[0]["receipt"]["status"] == "ok"
+
+
+def test_planner_retries_click_without_point(tmp_path: Path):
+    qwen = StaticQwenClient([
+        {"action": "click", "target": "Start", "expected_effect": "button clicked", "confidence": 0.99},
+        {
+            "action": "click",
+            "target": "Start",
+            "point": {"space": "frame_norm", "x": 0.4, "y": 0.5},
+            "expected_effect": "button clicked",
+            "confidence": 0.99,
+        },
+    ])
+
+    result = UIPlannerAgent(qwen).plan(SimpleNamespace(image=str(tmp_path / "frame.png")), "click Start", {})
+
+    assert result["point"]["space"] == "frame_norm"

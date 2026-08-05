@@ -16,9 +16,14 @@ class UIPlannerAgent:
             "click 或 double_click 必须额外返回 point，point.space 必须是 frame_norm，x/y 必须在 0 到 1 之间。"
             "只输出 JSON，不要输出解释或 Markdown。"
         )
-        result = self.qwen.complete(prompt=prompt, image=Path(observation.image), schema=ACTION_SCHEMA)
-        if float(result["confidence"]) < self.min_confidence:
-            raise ValueError("planner confidence is below the configured threshold")
-        if result["action"] in {"click", "double_click"} and "point" not in result:
-            raise ValueError("click plans must include a frame_norm point")
-        return result
+        for attempt in range(2):
+            result = self.qwen.complete(prompt=prompt, image=Path(observation.image), schema=ACTION_SCHEMA)
+            if float(result["confidence"]) < self.min_confidence:
+                raise ValueError("planner confidence is below the configured threshold")
+            if result["action"] in {"click", "double_click"} and "point" not in result:
+                if attempt == 0:
+                    prompt += " 上一条 click 动作缺少 point；请重新输出，并给出按钮中心的 frame_norm 坐标。"
+                    continue
+                raise ValueError("click plans must include a frame_norm point after retry")
+            return result
+        raise ValueError("planner did not produce an action")
