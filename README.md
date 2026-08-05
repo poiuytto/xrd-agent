@@ -24,9 +24,12 @@ python -m pytest
 
 ```powershell
 python -m smartlab_xrd.cli native-check --target-window "SmartLab Studio" --artifact-dir .\artifacts
+python -m smartlab_xrd.cli native-ui-check --target-window "SmartLab Studio" --artifact-dir .\artifacts
 ```
 
-`native-check` 会枚举真实窗口并截取当前 frame，但不会点击。真实控制使用本项目的 `build_windows_runtime()`、Windows 原生 `SendInput` 和 Pillow 截图，不启动旧 GUI Runtime。接入实际工作流前必须完成无测量 GUI 验收和低风险短扫描验收。
+`native-check` 会枚举真实窗口并截取当前 frame，但不会点击。真实控制使用本项目的 `build_windows_runtime()`、Windows 原生 `SendInput` 和 Pillow 截图，不启动旧 GUI Runtime。扫描按钮定位优先使用 pywinauto UIA，UIA 不暴露控件时回退 RapidOCR；最终输入仍统一经过 RuntimeV2。接入实际工作流前必须完成无测量 GUI 验收和低风险短扫描验收。
+
+`native-ui-check` 还会输出 UIA 控件树和 RapidOCR 文字框，专门用于确认 SmartLab 主机上的按钮是否能被语义定位；该命令不会发送输入。
 
 低风险 GUI 操作可以通过 Qwen 闭环执行：
 

@@ -17,16 +17,17 @@ class UIActionLoopResult:
 class UIActionLoop:
     """Execute one Qwen-planned atomic action per observation/verification cycle."""
 
-    def __init__(self, runtime, vision, planner, verifier) -> None:
+    def __init__(self, runtime, vision, planner, verifier, locator=None) -> None:
         self.runtime = runtime
         self.vision = vision
         self.planner = planner
         self.verifier = verifier
+        self.locator = locator
 
-    def run(self, *, run_id: str, goal: str, max_steps: int = 20) -> UIActionLoopResult:
+    def run(self, *, run_id: str, goal: str, max_steps: int = 20, semantic_target: tuple[str, ...] | None = None) -> UIActionLoopResult:
         history: list[dict[str, Any]] = []
         for step in range(1, max_steps + 1):
-            before, plan = self.plan_action(goal)
+            before, plan = self.plan_action(goal, semantic_target=semantic_target)
             if plan["action"] == "complete":
                 return UIActionLoopResult("complete", step - 1, history)
             receipt, verification = self.execute_plan(
@@ -40,8 +41,12 @@ class UIActionLoop:
                 raise SafetyViolation(f"UI postcondition failed: {verification.get('reason', 'unknown reason')}")
         raise SafetyViolation(f"UI action loop exceeded max_steps={max_steps}")
 
-    def plan_action(self, goal: str):
+    def plan_action(self, goal: str, *, semantic_target: tuple[str, ...] | None = None):
         before = self.runtime.observe()
+        if semantic_target and self.locator is not None:
+            located_plan = self.locator.plan_click(before, semantic_target, goal)
+            if located_plan is not None:
+                return before, located_plan
         state = self.vision.observe(before)
         return before, self.planner.plan(before, goal, state)
 

@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-windows = ["Pillow>=10"]
+windows = ["Pillow>=10", "pywinauto>=0.6.8", "rapidocr>=3.0", "onnxruntime>=1.17"]
 test = ["pytest>=7"]
 
 [project.scripts]

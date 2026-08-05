@@ -9,6 +9,7 @@ from .agents.analysis_review import AnalysisReviewAgent
 from .domain.events import Event
 from .agents.action_loop import UIActionLoop
 from .agents.scan_plan_review import ScanPlanReviewAgent
+from .agents.ui_locator import SmartLabLocator
 from .agents.ui_planner import UIPlannerAgent
 from .agents.ui_verifier import UIVerifierAgent
 from .agents.vision_state import VisionStateAgent
@@ -18,6 +19,8 @@ from .orchestrator.checkpoints import CheckpointStore
 from .runtime.capture import CaptureProvider
 from .runtime.executor import DryRunBackend, RuntimeV2
 from .runtime.host import build_windows_runtime
+from .runtime.ocr import RapidOCREngine
+from .runtime.uia import UIAutomationProbe
 from .qwen.client import DEFAULT_QWEN_ENDPOINT, DEFAULT_QWEN_MODEL, QwenClient
 from .runtime.windows import StaticWindowProvider, WindowSnapshot
 from .safety.kernel import SafetyKernel
@@ -66,10 +69,29 @@ def native_check(root: Path, target_window: str) -> dict:
     return observation.to_dict()
 
 
+def build_ui_locator(target_window: str) -> SmartLabLocator:
+    return SmartLabLocator(UIAutomationProbe(), RapidOCREngine(), target_window=target_window)
+
+
+def native_ui_check(root: Path, target_window: str) -> dict:
+    runtime = build_windows_runtime(root, title_contains=target_window)
+    observation = runtime.observe(target_window)
+    uia = UIAutomationProbe()
+    ocr = RapidOCREngine()
+    ocr_available = ocr.available
+    return {
+        "observation": observation.to_dict(),
+        "uia": uia.inspect(target_window),
+        "ocr": [box.to_dict() for box in ocr.recognize(Path(observation.image))] if ocr_available else [],
+        "ocr_available": ocr_available,
+        "ocr_error": ocr.error,
+    }
+
+
 def native_goal(root: Path, target_window: str, endpoint: str, model: str, goal: str, max_steps: int) -> dict:
     runtime = build_windows_runtime(root, title_contains=target_window)
     qwen = QwenClient(endpoint, model=model)
-    loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen))
+    loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen), locator=build_ui_locator(target_window))
     result = loop.run(run_id="native_goal", goal=goal, max_steps=max_steps)
     artifacts = ArtifactStore(root)
     for item in result.history:
@@ -86,7 +108,7 @@ def native_run(args) -> dict:
     sample = Sample(args.appointment_no, args.project_no, args.sample_no, elements, args.crystal_system or None)
     runtime = build_windows_runtime(root, title_contains=args.target_window)
     qwen = QwenClient(args.endpoint, model=args.model, timeout=args.qwen_timeout)
-    ui_loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen))
+    ui_loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen), locator=build_ui_locator(args.target_window))
     safety = SafetyKernel(max_cycles=args.max_cycles)
     artifacts = ArtifactStore(root)
     transport = HttpTransport(args.xtalyst_url, root / "xtalyst", RetryPolicy(attempts=args.xtalyst_attempts, timeout_seconds=args.xtalyst_timeout))
@@ -121,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
     check_parser = sub.add_parser("native-check", help="capture and inspect the live SmartLab window without sending input")
     check_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     check_parser.add_argument("--target-window", default="SmartLab Studio")
+    ui_check_parser = sub.add_parser("native-ui-check", help="inspect SmartLab UIA controls and OCR boxes without sending input")
+    ui_check_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
+    ui_check_parser.add_argument("--target-window", default="SmartLab Studio")
     goal_parser = sub.add_parser("native-goal", help="run a low-risk Qwen observe-plan-act-verify loop on the live window")
     goal_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     goal_parser.add_argument("--target-window", default="SmartLab Studio")
@@ -158,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(demo(args.artifact_dir), ensure_ascii=False, indent=2))
         elif args.command == "native-check":
             print(json.dumps(native_check(args.artifact_dir, args.target_window), ensure_ascii=False, indent=2))
+        elif args.command == "native-ui-check":
+            print(json.dumps(native_ui_check(args.artifact_dir, args.target_window), ensure_ascii=False, indent=2))
         elif args.command == "native-goal":
             print(json.dumps(native_goal(args.artifact_dir, args.target_window, args.endpoint, args.model, args.goal, args.max_steps), ensure_ascii=False, indent=2))
         elif args.command == "native-run":

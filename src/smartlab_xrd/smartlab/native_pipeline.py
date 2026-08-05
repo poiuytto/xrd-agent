@@ -187,7 +187,8 @@ class NativePipelineRunner:
         if self._cycle_data.get(f"{phase}_verified") is not True:
             raise SafetyViolation(f"{phase} scan cannot run before visual verification")
         before, plan = self.ui_loop.plan_action(
-            f"只定位 SmartLab 当前窗口中与 {phase} 扫描配置对应的 Run 按钮，不要点击其它控件。返回一个 click 动作。"
+            f"只定位 SmartLab 当前窗口中与 {phase} 扫描配置对应的 Run 按钮，不要点击其它控件。返回一个 click 动作。",
+            semantic_target=("Run", "运行"),
         )
         target = str(plan.get("target", "")).casefold()
         if plan.get("action") != "click" or "point" not in plan or not ("run" in target or "运行" in target):

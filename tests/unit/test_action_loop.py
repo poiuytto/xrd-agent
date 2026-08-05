@@ -48,3 +48,26 @@ def test_planner_retries_click_without_point(tmp_path: Path):
     result = UIPlannerAgent(qwen).plan(SimpleNamespace(image=str(tmp_path / "frame.png")), "click Start", {})
 
     assert result["point"]["space"] == "frame_norm"
+
+
+def test_action_loop_uses_semantic_locator_before_qwen(tmp_path: Path):
+    windows = StaticWindowProvider(WindowSnapshot(1, (0, 0, 1000, 800)))
+    runtime = RuntimeV2(CaptureProvider(tmp_path, windows), windows, DryRunBackend())
+
+    class Locator:
+        def plan_click(self, observation, labels, expected_effect):
+            return {
+                "action": "click",
+                "target": "Run",
+                "point": {"space": "frame_norm", "x": 0.5, "y": 0.5},
+                "expected_effect": expected_effect,
+                "confidence": 0.99,
+            }
+
+    before, plan = UIActionLoop(runtime, StaticVision(), StaticQwenClient([]), StaticVerifier(), locator=Locator()).plan_action(
+        "start scan", semantic_target=("Run", "运行")
+    )
+
+    assert before.frame_id == "frame_000001"
+    assert plan["target"] == "Run"
+    assert plan["point"]["space"] == "frame_norm"

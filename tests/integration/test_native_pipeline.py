@@ -18,7 +18,7 @@ class FakeUiLoop:
         self.goals.append((run_id, goal))
         return type("Result", (), {"status": "complete", "steps": 1})()
 
-    def plan_action(self, goal):
+    def plan_action(self, goal, *, semantic_target=None):
         from smartlab_xrd.domain.models import Observation
         self.goals.append(("plan", goal))
         return Observation("frame-run", "frame.png", (0, 0, 100, 100), 1, (0, 0, 100, 100), 96, True, 0.0), {
