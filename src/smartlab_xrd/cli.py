@@ -94,7 +94,7 @@ def native_ui_check(root: Path, target_window: str) -> dict:
 def native_goal(root: Path, target_window: str, endpoint: str, model: str, goal: str, max_steps: int, progress_mode: str = "text", ui_settle_delay: float = 0.8) -> dict:
     progress = ProgressReporter(progress_mode)
     uia = UIAutomationProbe()
-    runtime = build_windows_runtime(root, title_contains=target_window, post_action_delay=ui_settle_delay)
+    runtime = build_windows_runtime(root, title_contains=target_window, post_action_delay=ui_settle_delay, focus_target=uia.focus)
     _prepare_native_target(runtime, uia, target_window)
     artifacts = ArtifactStore(root, event_sink=progress.emit)
     qwen = QwenClient(endpoint, model=model, on_complete=progress.qwen, on_start=progress.qwen_start, on_retry=progress.qwen_retry, on_error=progress.qwen_error)
@@ -117,7 +117,7 @@ def native_run(args) -> dict:
     elements = tuple(item.strip() for item in args.elements.split(",") if item.strip())
     sample = Sample(args.appointment_no, args.project_no, args.sample_no, elements, args.crystal_system or None)
     uia = UIAutomationProbe()
-    runtime = build_windows_runtime(root, title_contains=args.target_window, post_action_delay=args.ui_settle_delay)
+    runtime = build_windows_runtime(root, title_contains=args.target_window, post_action_delay=args.ui_settle_delay, focus_target=uia.focus)
     _prepare_native_target(runtime, uia, args.target_window)
     qwen = QwenClient(args.endpoint, model=args.model, timeout=args.qwen_timeout, on_complete=progress.qwen, on_start=progress.qwen_start, on_retry=progress.qwen_retry, on_error=progress.qwen_error)
     ocr = RapidOCREngine()

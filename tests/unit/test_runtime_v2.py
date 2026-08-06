@@ -6,7 +6,7 @@ from smartlab_xrd.domain.errors import SafetyViolation, StaleActionError
 from smartlab_xrd.domain.models import ActionCommand, Point
 from smartlab_xrd.runtime.capture import CaptureProvider
 from smartlab_xrd.runtime.executor import DryRunBackend, RuntimeV2
-from smartlab_xrd.runtime.windows import StaticWindowProvider, WindowSnapshot
+from smartlab_xrd.runtime.windows import StaticWindowProvider, WindowProvider, WindowSnapshot
 
 
 def runtime(tmp_path: Path, *, foreground=True, occlusion=0.0):
@@ -97,3 +97,30 @@ def test_runtime_waits_for_ui_to_settle_before_capturing_after_frame(tmp_path: P
     runtime_v2.dispatch(ActionCommand("run", "settle", observation.frame_id, "click", Point("frame_norm", 0.5, 0.5)))
 
     assert sleeps == [0.25]
+
+
+def test_runtime_recovers_focus_loss_before_dispatching(tmp_path: Path):
+    class FocusFlappingWindow(WindowProvider):
+        def __init__(self):
+            self.calls = 0
+            self.focused = False
+
+        def locate(self, target):
+            self.calls += 1
+            if self.calls == 1:
+                return WindowSnapshot(1, (0, 0, 100, 100), foreground=True)
+            if self.calls == 2:
+                return WindowSnapshot(1, (0, 0, 100, 100), foreground=False)
+            return WindowSnapshot(1, (0, 0, 100, 100), foreground=self.focused)
+
+    windows = FocusFlappingWindow()
+    runtime_v2 = RuntimeV2(
+        CaptureProvider(tmp_path, windows),
+        windows,
+        focus_target=lambda target: setattr(windows, "focused", True) or True,
+    )
+    observation = runtime_v2.observe()
+
+    receipt = runtime_v2.dispatch(ActionCommand("run", "focus-recovery", observation.frame_id, "click", Point("frame_norm", 0.5, 0.5)))
+
+    assert receipt.status == "ok"

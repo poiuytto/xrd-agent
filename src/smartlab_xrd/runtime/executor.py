@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from ..domain.errors import SafetyViolation, StaleActionError
 from ..domain.models import ActionCommand, ActionReceipt, Observation
@@ -27,7 +27,7 @@ class DryRunBackend(RuntimeBackend):
 
 
 class RuntimeV2:
-    def __init__(self, capture: CaptureProvider, windows: WindowProvider, backend: RuntimeBackend | None = None, *, allowed_region: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0), max_occlusion: float = 0.0, default_target: str = "smartlab", post_action_delay: float = 0.0) -> None:
+    def __init__(self, capture: CaptureProvider, windows: WindowProvider, backend: RuntimeBackend | None = None, *, allowed_region: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0), max_occlusion: float = 0.0, default_target: str = "smartlab", post_action_delay: float = 0.0, focus_target: Callable[[str], bool] | None = None) -> None:
         self.capture = capture
         self.windows = windows
         self.backend = backend or DryRunBackend()
@@ -37,6 +37,7 @@ class RuntimeV2:
         if post_action_delay < 0:
             raise ValueError("post_action_delay must be non-negative")
         self.post_action_delay = post_action_delay
+        self.focus_target = focus_target
         self.lease = ActionLease()
         self._receipts: dict[str, ActionReceipt] = {}
         self._lock = threading.Lock()
@@ -58,6 +59,12 @@ class RuntimeV2:
         with self.lease.acquire():
             before = self._current_observation or self.observe()
             live_window = self.windows.locate(before.target)
+            if not live_window.foreground and self.focus_target is not None:
+                try:
+                    if self.focus_target(before.target):
+                        live_window = self.windows.locate(before.target)
+                except Exception:
+                    pass
             if (live_window.handle, live_window.rect_px) != (before.window_handle, before.window_rect_px):
                 raise StaleActionError(f"target window {before.target!r} moved or resized since the planning frame")
             if not live_window.foreground:
