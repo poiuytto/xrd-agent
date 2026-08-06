@@ -88,21 +88,23 @@ class Win32WindowProvider(WindowProvider):
 
     def locate(self, target: str) -> WindowSnapshot:
         requested = (target or self.title_contains).casefold()
-        matches: list[tuple[int, str, str]] = []
+        matches: list[tuple[int, int, int, str, str]] = []
+        foreground_hwnd = int(self.user32.GetForegroundWindow() or 0)
 
         def callback(hwnd: int, _lparam: int) -> bool:
             if not self.user32.IsWindowVisible(hwnd):
                 return True
             title = self._text(hwnd)
             class_name = self._class(hwnd)
-            if requested in title.casefold() and (self.class_name is None or self.class_name == class_name.casefold()):
-                matches.append((hwnd, title, class_name))
+            rank = _title_match_rank(title, requested)
+            if rank and (self.class_name is None or self.class_name == class_name.casefold()):
+                matches.append((rank, int(hwnd == foreground_hwnd), hwnd, title, class_name))
             return True
 
         self.user32.EnumWindows(self._enum_proc_type(callback), 0)
         if not matches:
             raise RuntimeError(f"SmartLab window not found: {target or self.title_contains}")
-        hwnd, title, _class_name = matches[0]
+        _rank, _foreground, hwnd, title, _class_name = max(matches, key=lambda item: (item[0], item[1]))
         rect = self._rect(hwnd)
         if rect[2] <= rect[0] or rect[3] <= rect[1]:
             raise RuntimeError(f"SmartLab window has invalid bounds: {rect}")
@@ -170,3 +172,26 @@ class Win32WindowProvider(WindowProvider):
                 covered += max(0, min(right, other[2]) - max(left, other[0])) * max(0, min(bottom, other[3]) - max(top, other[1]))
             above = self.user32.GetWindow(above, self.GW_HWNDPREV)
         return min(1.0, covered / area)
+
+
+_SHELL_TITLE_MARKERS = (
+    "anaconda prompt",
+    "command prompt",
+    "windows powershell",
+    "powershell",
+    "windows terminal",
+    "cmd.exe",
+)
+
+
+def _title_match_rank(title: str, requested: str) -> int:
+    """Match app titles without treating a shell command argument as the app."""
+    title_folded = title.casefold().strip()
+    requested_folded = requested.casefold().strip()
+    if not requested_folded or not title_folded:
+        return 0
+    if title_folded == requested_folded or title_folded.startswith(requested_folded + " "):
+        return 3
+    if requested_folded in title_folded and not title_folded.startswith(_SHELL_TITLE_MARKERS):
+        return 1
+    return 0
