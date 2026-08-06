@@ -37,6 +37,7 @@ class NativePipelineRunner:
         xtalyst_poll_interval: float = 5.0,
         ui_max_steps: int = 30,
         configuration_readback=None,
+        measurement_table=None,
     ) -> None:
         self.run_id = run_id
         self.runtime = runtime
@@ -55,6 +56,7 @@ class NativePipelineRunner:
         self.xtalyst_poll_interval = xtalyst_poll_interval
         self.ui_max_steps = ui_max_steps
         self.configuration_readback = configuration_readback
+        self.measurement_table = measurement_table
         self._cycle_number: int | None = None
         self._cycle_data: dict[str, Any] = {}
 
@@ -163,6 +165,24 @@ class NativePipelineRunner:
         return decision
 
     def _configure(self, cycle: int, phase: str, params: ScanParameters):
+        if self.measurement_table is not None:
+            setup = self.ui_loop.run(
+                run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:setup",
+                goal=(
+                    "Prepare SmartLab General Measurement for a scan. If it is not open, open it. "
+                    "Ensure Manual exchange slit and Detector conditions are enabled, Save measured data is enabled, "
+                    "and the scan mode is 1D(scan). Do not edit Start, Stop, Step, or Speed; "
+                    "those values are written by the deterministic UIA/OCR measurement-table controller."
+                ),
+                max_steps=self.ui_max_steps,
+            )
+            if setup.status != "complete":
+                raise SafetyViolation(f"{phase} scan setup did not complete")
+            table = self.measurement_table.write_parameters(
+                run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:measurement_table",
+                params=params,
+            )
+            return {"status": "complete", "setup_steps": setup.steps, "parameters": params.to_dict(), "measurement_table": table}
         result = self.ui_loop.run(
             run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:configure",
             goal=(
@@ -180,6 +200,13 @@ class NativePipelineRunner:
         return {"status": result.status, "steps": result.steps, "parameters": params.to_dict()}
 
     def _verify(self, cycle: int, phase: str, params: ScanParameters):
+        if self.measurement_table is not None:
+            readback = self.measurement_table.verify_parameters(params)
+            if not readback.get("verified", False):
+                raise SafetyViolation(f"{phase} deterministic parameter readback failed: {readback.get('missing', [])}")
+            self._cycle_data[f"{phase}_readback"] = readback
+            self._cycle_data[f"{phase}_verified"] = True
+            return {"status": "complete", "steps": 0, "verified": True, "readback": readback}
         result = self.ui_loop.run(
             run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:verify",
             goal=(

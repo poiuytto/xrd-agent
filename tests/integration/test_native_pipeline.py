@@ -55,6 +55,20 @@ class FakeAnalysisReview:
         return {"decision": "complete", "confidence": 0.99, "reason": "accepted"}
 
 
+class FakeMeasurementTable:
+    def __init__(self):
+        self.written = []
+        self.verified = []
+
+    def write_parameters(self, *, run_id, params):
+        self.written.append((run_id, params))
+        return {"status": "configured", "source": {"start": "uia"}}
+
+    def verify_parameters(self, params):
+        self.verified.append(params)
+        return {"verified": True, "source": "rapidocr", "values": params.to_dict(), "missing": []}
+
+
 def test_native_pipeline_runs_each_state_and_completes(tmp_path: Path):
     artifacts = ArtifactStore(tmp_path / "artifacts")
     safety = SafetyKernel()
@@ -77,3 +91,32 @@ def test_native_pipeline_runs_each_state_and_completes(tmp_path: Path):
     assert (tmp_path / "outputs" / "S" / "cycle_01" / "S_coarse.rasx").exists()
     assert (tmp_path / "outputs" / "S" / "cycle_01" / "S_fine.rasx").exists()
     assert len(list((tmp_path / "artifacts" / "pipeline").glob("*.json"))) >= 12
+
+
+def test_native_pipeline_uses_measurement_table_without_qwen_for_parameter_writes_and_readback(tmp_path: Path):
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    safety = SafetyKernel()
+    table = FakeMeasurementTable()
+    ui_loop = FakeUiLoop()
+    runner = NativePipelineRunner(
+        run_id="run-1",
+        runtime=None,
+        ui_loop=ui_loop,
+        smartlab=SmartLabWorkflow(None, safety),
+        scan_monitor=FakeMonitor(),
+        xtalyst=FakeXtalyst(),
+        plan_reviewer=FakePlanReview(),
+        analysis_reviewer=FakeAnalysisReview(),
+        safety=safety,
+        artifacts=artifacts,
+        output_root=tmp_path / "outputs",
+        coarse_parameters=ScanParameters("1D_scan", 5.0, 40.0, 0.02, 10.0),
+        measurement_table=table,
+    )
+
+    outcome = OrchestratorAgent(safety, artifacts, CheckpointStore(tmp_path / "checkpoints")).run_sample("run-1", Sample("A", "P", "S"), runner)
+
+    assert outcome["state"] == "COMPLETE"
+    assert len(table.written) == 2
+    assert len(table.verified) == 2
+    assert all("visible fields must show" not in goal for _, goal in ui_loop.goals if _ != "plan")
