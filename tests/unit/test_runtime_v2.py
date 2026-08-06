@@ -107,9 +107,7 @@ def test_runtime_recovers_focus_loss_before_dispatching(tmp_path: Path):
 
         def locate(self, target):
             self.calls += 1
-            if self.calls == 1:
-                return WindowSnapshot(1, (0, 0, 100, 100), foreground=True)
-            if self.calls == 2:
+            if self.calls in {1, 2}:
                 return WindowSnapshot(1, (0, 0, 100, 100), foreground=False)
             return WindowSnapshot(1, (0, 0, 100, 100), foreground=self.focused)
 

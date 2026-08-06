@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from typing import Any, Callable
 
 from ..domain.errors import SafetyViolation, StaleActionError
@@ -71,6 +72,13 @@ class RuntimeV2:
                 raise SafetyViolation(f"target window {before.target!r} lost foreground status after observation")
             if live_window.occlusion_ratio > self.max_occlusion:
                 raise SafetyViolation("SmartLab became occluded after observation")
+            if not before.foreground or before.occlusion_ratio != live_window.occlusion_ratio or before.window_title != live_window.title:
+                before = replace(
+                    before,
+                    foreground=live_window.foreground,
+                    occlusion_ratio=live_window.occlusion_ratio,
+                    window_title=live_window.title,
+                )
             self._validate(command, before)
             point_px = self._to_screen_point(command.point, before)
             self.backend.execute(command, point_px)
