@@ -66,3 +66,12 @@ def test_window_move_invalidates_planned_action(tmp_path):
     windows.snapshot = WindowSnapshot(1, (120, 200, 1120, 1000))
     with pytest.raises(StaleActionError):
         runtime_v2.dispatch(ActionCommand("run", "a1", observation.frame_id, "click", Point("frame_norm", 0.1, 0.1)))
+
+
+def test_dispatch_preserves_non_smartlab_target_for_after_observation(tmp_path):
+    runtime_v2, _ = runtime(tmp_path)
+    observation = runtime_v2.observe("local-target")
+
+    receipt = runtime_v2.dispatch(ActionCommand("run", "local-click", observation.frame_id, "click", Point("frame_norm", 0.5, 0.5)))
+
+    assert receipt.evidence["after"]["target"] == "local-target"

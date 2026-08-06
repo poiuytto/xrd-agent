@@ -37,7 +37,9 @@ class RuntimeV2:
         self._lock = threading.Lock()
         self._current_observation: Observation | None = None
 
-    def observe(self, target: str = "smartlab") -> Observation:
+    def observe(self, target: str | None = None) -> Observation:
+        if target is None:
+            target = self._current_observation.target if self._current_observation is not None else "smartlab"
         self._current_observation = self.capture.observe(target)
         return self._current_observation
 
@@ -52,9 +54,9 @@ class RuntimeV2:
             before = self._current_observation or self.observe()
             live_window = self.windows.locate(before.target)
             if (live_window.handle, live_window.rect_px) != (before.window_handle, before.window_rect_px):
-                raise StaleActionError("SmartLab window moved or resized since the planning frame")
+                raise StaleActionError(f"target window {before.target!r} moved or resized since the planning frame")
             if not live_window.foreground:
-                raise SafetyViolation("SmartLab lost foreground status after observation")
+                raise SafetyViolation(f"target window {before.target!r} lost foreground status after observation")
             if live_window.occlusion_ratio > self.max_occlusion:
                 raise SafetyViolation("SmartLab became occluded after observation")
             self._validate(command, before)
@@ -77,9 +79,9 @@ class RuntimeV2:
         if command.expected_frame_id != observation.frame_id:
             raise StaleActionError(f"expected frame {command.expected_frame_id}, current frame is {observation.frame_id}")
         if not observation.foreground:
-            raise SafetyViolation("SmartLab is not foreground")
+            raise SafetyViolation(f"target window {observation.target!r} is not foreground")
         if observation.occlusion_ratio > self.max_occlusion:
-            raise SafetyViolation("SmartLab is occluded; refusing GUI input")
+            raise SafetyViolation(f"target window {observation.target!r} is occluded; refusing GUI input")
         if command.type not in {"click", "double_click", "type_text", "press", "hotkey"}:
             raise SafetyViolation(f"unsupported action type: {command.type}")
         if command.type in {"click", "double_click"} and command.point is None:

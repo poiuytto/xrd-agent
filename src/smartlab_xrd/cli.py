@@ -23,6 +23,7 @@ from .runtime.ocr import RapidOCREngine
 from .runtime.uia import UIAutomationProbe
 from .qwen.client import DEFAULT_QWEN_ENDPOINT, DEFAULT_QWEN_MODEL, QwenClient
 from .runtime.windows import StaticWindowProvider, WindowSnapshot
+from .local_closed_loop import run_local_closed_loop
 from .safety.kernel import SafetyKernel
 from .smartlab.goals import CyclePolicy
 from .smartlab.native_pipeline import NativePipelineRunner
@@ -140,6 +141,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     demo_parser = sub.add_parser("demo", help="run a no-hardware closed-loop demo")
     demo_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
+    local_parser = sub.add_parser("local-closed-loop", help="run a real local Tkinter UIA/OCR/RuntimeV2 closed loop")
+    local_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts-local"))
+    local_parser.add_argument("--target-window", default="LABXRD Local Target")
+    local_parser.add_argument("--timeout", type=float, default=30.0)
     check_parser = sub.add_parser("native-check", help="capture and inspect the live SmartLab window without sending input")
     check_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     check_parser.add_argument("--target-window", default="SmartLab Studio")
@@ -181,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "demo":
             print(json.dumps(demo(args.artifact_dir), ensure_ascii=False, indent=2))
+        elif args.command == "local-closed-loop":
+            print(json.dumps(run_local_closed_loop(args.artifact_dir, target_window=args.target_window, timeout=args.timeout), ensure_ascii=False, indent=2))
         elif args.command == "native-check":
             print(json.dumps(native_check(args.artifact_dir, args.target_window), ensure_ascii=False, indent=2))
         elif args.command == "native-ui-check":

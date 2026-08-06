@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from contextlib import redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
+import sys
 from typing import Any
 
 
@@ -61,7 +63,8 @@ class RapidOCREngine:
         try:
             from rapidocr import RapidOCR
 
-            self.engine = RapidOCR()
+            with redirect_stdout(sys.stderr):
+                self.engine = RapidOCR()
         except Exception as exc:
             self.error = f"RapidOCR unavailable: {exc}; install rapidocr and onnxruntime"
             raise RuntimeError(self.error) from exc

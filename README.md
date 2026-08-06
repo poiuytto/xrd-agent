@@ -17,10 +17,13 @@
 cd smartlab-xrd-agent
 python -m pip install -e ".[windows]"
 python -m smartlab_xrd.cli demo --artifact-dir .artifacts
+python -m smartlab_xrd.cli local-closed-loop --artifact-dir .artifacts-local
 python -m pytest
 ```
 
 `demo` 不接触真实桌面或网络，会运行一个完整的 dry-run 闭环并写入截图占位、动作、参数和事件轨迹。仪器主机上可先运行以下无输入探测：
+
+`local-closed-loop` 会启动一个本地 Tkinter 目标软件，使用 UIA/OCR 定位 `Run`，通过 RuntimeV2 点击，并从 UIA/OCR 读回 `COMPLETED`；它不连接 SmartLab、Xtalyst 或 Qwen。
 
 ```powershell
 python -m smartlab_xrd.cli native-check --target-window "SmartLab Studio" --artifact-dir .\artifacts
