@@ -54,23 +54,21 @@ class SmartLabMeasurementTable:
         sources: dict[str, str] = {}
         locations: dict[str, dict[str, Any]] = {}
         actions: list[dict[str, Any]] = []
+        before = self.runtime.observe(self.target_window)
+        fields = {name: self.locate_field(before, name) for name in _FIELDS}
         for name in _FIELDS:
-            before = self.runtime.observe(self.target_window)
-            field = self.locate_field(before, name)
+            field = fields[name]
             sources[name] = field.source
             locations[name] = {"point": field.point.to_dict(), "source": field.source, "evidence": field.evidence}
             actions.extend(self._replace_field(run_id, before, field, values[name]))
+            before = self.runtime.observe(self.target_window)
         return {"status": "configured", "source": sources, "locations": locations, "actions": actions}
 
     def locate_field(self, observation: Observation, name: str) -> MeasurementField:
         if name not in _FIELDS:
             raise ValueError(f"unsupported SmartLab measurement field: {name}")
         labels = _FIELD_LABELS[name]
-        control = self.uia.locate(
-            self.target_window,
-            labels,
-            control_types=("Edit", "DataItem", "TableItem", "Custom"),
-        )
+        control = self._uia_field(name)
         if control is not None:
             point = self._screen_center_to_point(control.rect_px, observation)
             if point is not None:
@@ -108,17 +106,24 @@ class SmartLabMeasurementTable:
             "speed": params.speed,
         }
         values: dict[str, float] = {}
+        sources: dict[str, str] = {}
         missing: list[str] = []
         for name, requested in expected.items():
-            box = self._ocr_value_box(boxes, name)
-            if box is None:
-                missing.append(name)
-                continue
-            try:
-                value = float(box.text)
-            except ValueError:
-                missing.append(name)
-                continue
+            control = self._uia_field(name)
+            value = _uia_number(control.name) if control is not None else None
+            if value is not None:
+                sources[name] = "uia"
+            else:
+                box = self._ocr_value_box(boxes, name)
+                if box is None:
+                    missing.append(name)
+                    continue
+                try:
+                    value = float(box.text)
+                except ValueError:
+                    missing.append(name)
+                    continue
+                sources[name] = "rapidocr"
             values[name] = value
             if abs(value - requested) > _tolerance(name):
                 missing.append(name)
@@ -126,9 +131,11 @@ class SmartLabMeasurementTable:
             missing.append("scan_mode")
         elif not any(_normal_text(box.text) in {"1dscan", "1dscanmode"} for box in boxes):
             missing.append("scan_mode=1D(scan)")
+        else:
+            sources["scan_mode"] = "rapidocr"
         return {
             "verified": not missing,
-            "source": "rapidocr",
+            "source": sources,
             "values": values,
             "missing": missing,
             "observation": observation.to_dict(),
@@ -190,14 +197,29 @@ class SmartLabMeasurementTable:
         header = max(headers, key=lambda box: box.confidence)
         header_x = _center_x(header.bbox_px)
         header_bottom = header.bbox_px[3]
+        maximum_row_offset = max(80.0, min(300.0, (header.bbox_px[3] - header.bbox_px[1]) * 10))
         candidates = [
             box
             for box in values
-            if _center_y(box.bbox_px) > header_bottom and abs(_center_x(box.bbox_px) - header_x) <= 90
+            if (
+                0 < _center_y(box.bbox_px) - header_bottom <= maximum_row_offset
+                and abs(_center_x(box.bbox_px) - header_x) <= 90
+            )
         ]
         if not candidates:
             return None
         return min(candidates, key=lambda box: (_center_y(box.bbox_px) - header_bottom, abs(_center_x(box.bbox_px) - header_x)))
+
+    def _uia_field(self, name: str):
+        control_types = ("Edit", "DataItem", "TableItem", "Custom")
+        control = self.uia.locate(
+            self.target_window,
+            (f"Scan{name.capitalize()}",),
+            control_types=control_types,
+        )
+        if control is not None:
+            return control
+        return self.uia.locate(self.target_window, _FIELD_LABELS[name], control_types=control_types)
 
     @staticmethod
     def _screen_center_to_point(rect_px: tuple[int, int, int, int], observation: Observation) -> Point | None:
@@ -226,6 +248,16 @@ def _normal_text(text: str) -> str:
 
 def _looks_numeric(text: str) -> bool:
     return bool(re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", text.strip()))
+
+
+def _uia_number(name: str) -> float | None:
+    match = re.match(r"\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?=\s*,|\s|$)", str(name))
+    if match is None:
+        return None
+    try:
+        return float(match.group(1))
+    except ValueError:
+        return None
 
 
 def _tolerance(name: str) -> float:

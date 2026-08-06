@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from smartlab_xrd.domain.models import ActionReceipt, Observation, ScanParameters
 from smartlab_xrd.runtime.ocr import OCRBox
 from smartlab_xrd.runtime.uia import UIAElement
@@ -107,3 +109,47 @@ def test_measurement_table_verifies_displayed_parameters_through_ocr():
 
     assert result["verified"] is True
     assert result["values"] == {"start": 5.0, "stop": 120.0, "step": 0.01, "speed": 20.0}
+
+
+def test_measurement_table_reads_uia_cell_values_before_using_ocr_for_readback():
+    elements = {
+        "start": UIAElement("5.0000, Item: MeasurementConditions", "Custom", "ScanStart", (300, 400, 340, 420), True, 0.99),
+        "stop": UIAElement("120.0000, Item: MeasurementConditions", "Custom", "ScanStop", (400, 400, 440, 420), True, 0.99),
+        "step": UIAElement("0.0100, Item: MeasurementConditions", "Custom", "ScanStep", (500, 400, 540, 420), True, 0.99),
+        "speed": UIAElement("20.0, Item: MeasurementConditions", "Custom", "ScanSpeed", (600, 400, 640, 420), True, 0.99),
+    }
+    ocr = FakeOCR([OCRBox("1D(scan)", (100, 200, 180, 220), 0.99)])
+
+    result = SmartLabMeasurementTable(FakeRuntime(), FakeUIA(elements), ocr, target_window="SmartLab Studio").verify_parameters(
+        ScanParameters("1D_scan", 5.0, 120.0, 0.01, 20.0)
+    )
+
+    assert result["verified"] is True
+    assert result["source"] == {"start": "uia", "stop": "uia", "step": "uia", "speed": "uia", "scan_mode": "rapidocr"}
+
+
+def test_measurement_table_resolves_every_field_before_sending_any_input():
+    runtime = FakeRuntime()
+    elements = {
+        "start": UIAElement("Start", "Edit", "start", (300, 400, 340, 420), True, 0.99),
+        "stop": UIAElement("Stop", "Edit", "stop", (400, 400, 440, 420), True, 0.99),
+    }
+
+    with pytest.raises(Exception, match="field 'step' is unavailable"):
+        SmartLabMeasurementTable(runtime, FakeUIA(elements), FakeOCR([]), target_window="SmartLab Studio").write_parameters(
+            run_id="run-1", params=ScanParameters("1D_scan", 5.0, 120.0, 0.01, 20.0)
+        )
+
+    assert runtime.commands == []
+
+
+def test_measurement_table_rejects_an_ocr_number_far_below_the_header():
+    boxes = [
+        OCRBox("Start, °", (290, 300, 350, 320), 0.99),
+        OCRBox("5.0000", (300, 880, 340, 900), 0.99),
+    ]
+
+    with pytest.raises(Exception, match="field 'start' is unavailable"):
+        SmartLabMeasurementTable(FakeRuntime(), FakeUIA({}), FakeOCR(boxes), target_window="SmartLab Studio").locate_field(
+            observation(), "start"
+        )

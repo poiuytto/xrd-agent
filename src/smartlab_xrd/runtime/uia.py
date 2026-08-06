@@ -33,7 +33,7 @@ class UIAutomationProbe:
     frame-bound RuntimeV2 command so all existing safety checks still apply.
     """
 
-    def __init__(self, *, backend: str = "uia", max_controls: int = 500) -> None:
+    def __init__(self, *, backend: str = "uia", max_controls: int = 2000) -> None:
         self.backend = backend
         self.max_controls = max_controls
         self._desktop = None
