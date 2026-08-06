@@ -38,13 +38,15 @@ class UIActionLoop:
                     run_id=f"{run_id}:action_{step:06d}",
                     before=before,
                     plan=plan,
+                    require_satisfied=False,
                 )
-                record = {"step": step, "status": "ok", "plan": plan, "receipt": receipt.to_dict(), "verification": verification}
+                status = "ok" if verification.get("satisfied", False) else "retry"
+                record = {"step": step, "status": status, "plan": plan, "receipt": receipt.to_dict(), "verification": verification}
                 history.append(record)
                 if self.on_action is not None:
                     self.on_action(record)
                 if not verification.get("satisfied", False):
-                    raise SafetyViolation(f"UI postcondition failed: {verification.get('reason', 'unknown reason')}")
+                    continue
             except Exception as exc:
                 if self.on_action is not None:
                     self.on_action({"step": step, "status": "failed", "plan": plan, "error": str(exc)})
@@ -60,14 +62,14 @@ class UIActionLoop:
         state = self.vision.observe(before)
         return before, self.planner.plan(before, goal, state)
 
-    def execute_plan(self, *, run_id: str, before: Observation, plan: dict[str, Any], permit: str = "low_risk_ui_action", payload_extra: dict[str, Any] | None = None):
+    def execute_plan(self, *, run_id: str, before: Observation, plan: dict[str, Any], permit: str = "low_risk_ui_action", payload_extra: dict[str, Any] | None = None, require_satisfied: bool = True):
         if plan["action"] == "complete":
             raise SafetyViolation("cannot execute a complete plan")
         command = self._command(run_id, before, plan, permit=permit, payload_extra=payload_extra)
         receipt = self.runtime.dispatch(command)
         after = Observation.from_dict(receipt.evidence["after"])
         verification = self.verifier.verify(before, after, plan["expected_effect"])
-        if not verification.get("satisfied", False):
+        if require_satisfied and not verification.get("satisfied", False):
             raise SafetyViolation(f"UI postcondition failed: {verification.get('reason', 'unknown reason')}")
         return receipt, verification
 

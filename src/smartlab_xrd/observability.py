@@ -78,6 +78,11 @@ class ProgressReporter:
         verification = record.get("verification", {})
         if record.get("status") == "failed":
             self._write(f"[UI ACTION step={record.get('step')}] FAILED error={record.get('error')}")
+        elif record.get("status") == "retry":
+            self._write(
+                f"[UI ACTION step={record.get('step')}] {plan.get('action')} target={plan.get('target')} "
+                f"unverified reason={verification.get('reason', 'unknown reason')}; replanning"
+            )
         else:
             self._write(
                 f"[UI ACTION step={record.get('step')}] {plan.get('action')} target={plan.get('target')} "

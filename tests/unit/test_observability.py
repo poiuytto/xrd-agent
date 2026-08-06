@@ -38,10 +38,12 @@ def test_text_progress_reports_qwen_failures_and_failed_actions():
     reporter.qwen_start({"attempt": 1, "schema_required": ["action"], "context": {"agent": "UIPlannerAgent"}})
     reporter.qwen_retry({"next_attempt": 2, "error": "bad JSON", "context": {"agent": "UIPlannerAgent"}})
     reporter.qwen_error({"error": "endpoint unavailable", "context": {"agent": "UIPlannerAgent"}})
+    reporter.action({"step": 1, "status": "retry", "plan": {"action": "click", "target": "Start"}, "verification": {"reason": "row selected"}})
     reporter.action({"step": 1, "status": "failed", "error": "postcondition failed"})
 
     output = stream.getvalue()
     assert "[QWEN START] agent=UIPlannerAgent attempt=1" in output
     assert "[QWEN RETRY] agent=UIPlannerAgent next_attempt=2" in output
     assert "[QWEN ERROR] agent=UIPlannerAgent error=endpoint unavailable" in output
+    assert "unverified reason=row selected; replanning" in output
     assert "[UI ACTION step=1] FAILED error=postcondition failed" in output

@@ -94,6 +94,38 @@ def test_action_loop_uses_semantic_locator_before_qwen(tmp_path: Path):
     assert plan["point"]["space"] == "frame_norm"
 
 
+def test_action_loop_replans_after_an_unverified_low_risk_ui_action(tmp_path: Path):
+    windows = StaticWindowProvider(WindowSnapshot(1, (0, 0, 1000, 800)))
+    runtime = RuntimeV2(CaptureProvider(tmp_path, windows), windows, DryRunBackend())
+
+    class Planner:
+        def __init__(self):
+            self.plans = iter([
+                {"action": "click", "target": "row", "point": {"space": "frame_norm", "x": 0.4, "y": 0.5}, "expected_effect": "field focused", "confidence": 0.99},
+                {"action": "click", "target": "cell", "point": {"space": "frame_norm", "x": 0.4, "y": 0.5}, "expected_effect": "field focused", "confidence": 0.99},
+                {"action": "complete", "target": "goal", "expected_effect": "done", "confidence": 0.99},
+            ])
+
+        def plan(self, observation, goal, state):
+            return next(self.plans)
+
+    class Verifier:
+        def __init__(self):
+            self.results = iter([
+                {"satisfied": False, "confidence": 0.95, "reason": "row selected"},
+                {"satisfied": True, "confidence": 0.99, "reason": "field focused"},
+            ])
+
+        def verify(self, before, after, expected_effect):
+            return next(self.results)
+
+    result = UIActionLoop(runtime, StaticVision(), Planner(), Verifier()).run(run_id="run", goal="focus field")
+
+    assert result.status == "complete"
+    assert result.steps == 2
+    assert [item["status"] for item in result.history] == ["retry", "ok"]
+
+
 def test_ui_verifier_converts_observation_image_to_path(tmp_path: Path):
     class Qwen:
         image = None
