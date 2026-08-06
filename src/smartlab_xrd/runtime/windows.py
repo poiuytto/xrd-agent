@@ -198,6 +198,6 @@ def _title_match_rank(title: str, requested: str) -> int:
 
 
 def _normalize_occlusion_ratio(ratio: float) -> float:
-    """Remove sub-pixel/window-border noise while preserving real occlusion."""
+    """Remove non-client frame noise while preserving meaningful occlusion."""
     bounded = min(1.0, max(0.0, ratio))
-    return 0.0 if bounded < 0.001 else bounded
+    return 0.0 if bounded < 0.01 else bounded
