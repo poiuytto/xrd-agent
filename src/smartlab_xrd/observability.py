@@ -18,6 +18,11 @@ class ProgressReporter:
     def emit(self, event: Event) -> None:
         if self.mode == "none":
             return
+        # These records have a richer dedicated progress line emitted by the
+        # corresponding callback. Keep the human stream readable while still
+        # preserving the events.jsonl audit trail.
+        if self.mode == "text" and (event.name == "ui_action_progress" or event.name.startswith("qwen_")):
+            return
         if self.mode == "jsonl":
             self._write(json.dumps(event.to_dict(), ensure_ascii=False, default=str))
             return

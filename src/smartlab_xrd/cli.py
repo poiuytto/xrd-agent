@@ -21,7 +21,7 @@ from .runtime.executor import DryRunBackend, RuntimeV2
 from .runtime.host import build_windows_runtime
 from .runtime.ocr import RapidOCREngine
 from .runtime.uia import UIAutomationProbe
-from .qwen.client import DEFAULT_QWEN_ENDPOINT, DEFAULT_QWEN_MODEL, QwenClient
+from .qwen.client import DEFAULT_QWEN_ENDPOINT, DEFAULT_QWEN_MODEL, QwenClient, RecordingQwenClient
 from .runtime.windows import StaticWindowProvider, WindowSnapshot
 from .local_closed_loop import run_local_closed_loop
 from .local_smartlab_run import run_local_smartlab
@@ -119,11 +119,46 @@ def native_run(args) -> dict:
     uia = UIAutomationProbe()
     runtime = build_windows_runtime(root, title_contains=args.target_window, post_action_delay=args.ui_settle_delay, focus_target=uia.focus)
     _prepare_native_target(runtime, uia, args.target_window)
-    qwen = QwenClient(args.endpoint, model=args.model, timeout=args.qwen_timeout, on_complete=progress.qwen, on_start=progress.qwen_start, on_retry=progress.qwen_retry, on_error=progress.qwen_error)
-    ocr = RapidOCREngine()
-    ui_loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen), locator=SmartLabLocator(uia, ocr, target_window=args.target_window), on_action=progress.action)
-    safety = SafetyKernel(max_cycles=args.max_cycles)
     artifacts = ArtifactStore(root, event_sink=progress.emit)
+    qwen_event_index = 0
+    action_index = 0
+
+    def record_qwen(kind: str, callback, info: dict) -> None:
+        nonlocal qwen_event_index
+        callback(info)
+        qwen_event_index += 1
+        payload = {"kind": kind, **info}
+        artifacts.write_json(f"qwen/{qwen_event_index:06d}_{kind}.json", payload)
+        artifacts.append(Event(f"qwen_{kind}", args.run_id, payload))
+
+    raw_qwen = QwenClient(
+        args.endpoint,
+        model=args.model,
+        timeout=args.qwen_timeout,
+        on_complete=lambda info: record_qwen("completed", progress.qwen, info),
+        on_start=lambda info: record_qwen("started", progress.qwen_start, info),
+        on_retry=lambda info: record_qwen("retry", progress.qwen_retry, info),
+        on_error=lambda info: record_qwen("error", progress.qwen_error, info),
+    )
+    qwen = RecordingQwenClient(raw_qwen, root / "qwen" / "calls.json")
+    ocr = RapidOCREngine()
+
+    def record_action(record: dict) -> None:
+        nonlocal action_index
+        progress.action(record)
+        action_index += 1
+        artifacts.write_json(f"actions/{action_index:06d}.json", record)
+        artifacts.append(Event("ui_action_progress", args.run_id, record))
+
+    ui_loop = UIActionLoop(
+        runtime,
+        VisionStateAgent(qwen),
+        UIPlannerAgent(qwen),
+        UIVerifierAgent(qwen),
+        locator=SmartLabLocator(uia, ocr, target_window=args.target_window),
+        on_action=record_action,
+    )
+    safety = SafetyKernel(max_cycles=args.max_cycles)
     transport = HttpTransport(args.xtalyst_url, root / "xtalyst", RetryPolicy(attempts=args.xtalyst_attempts, timeout_seconds=args.xtalyst_timeout))
     xtalyst = XtalystAdapter(transport, JobStore(root / "xtalyst" / "jobs.json"))
     runner = NativePipelineRunner(
@@ -226,7 +261,7 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--xtalyst-poll-interval", type=float, default=5.0)
     run_parser.add_argument("--xtalyst-attempts", type=int, default=3)
     run_parser.add_argument("--xtalyst-timeout", type=float, default=120.0)
-    run_parser.add_argument("--qwen-timeout", type=float, default=300.0)
+    run_parser.add_argument("--qwen-timeout", type=float, default=60.0)
     run_parser.add_argument("--ui-max-steps", type=int, default=30)
     run_parser.add_argument("--progress", choices=("text", "jsonl", "none"), default="text")
     run_parser.add_argument("--ui-settle-delay", type=float, default=0.8)

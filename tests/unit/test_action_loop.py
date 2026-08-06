@@ -1,6 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from smartlab_xrd.agents.action_loop import UIActionLoop
 from smartlab_xrd.agents.ui_planner import UIPlannerAgent
 from smartlab_xrd.agents.ui_verifier import UIVerifierAgent
@@ -124,6 +126,54 @@ def test_action_loop_replans_after_an_unverified_low_risk_ui_action(tmp_path: Pa
     assert result.status == "complete"
     assert result.steps == 2
     assert [item["status"] for item in result.history] == ["retry", "ok"]
+
+
+def test_action_loop_supplies_recent_unverified_actions_to_the_next_plan(tmp_path: Path):
+    windows = StaticWindowProvider(WindowSnapshot(1, (0, 0, 1000, 800)))
+    runtime = RuntimeV2(CaptureProvider(tmp_path, windows), windows, DryRunBackend())
+
+    class Planner:
+        def __init__(self):
+            self.states = []
+            self.plans = iter([
+                {"action": "click", "target": "Start", "point": {"space": "frame_norm", "x": 0.4, "y": 0.5}, "expected_effect": "field focused", "confidence": 0.99},
+                {"action": "complete", "target": "goal", "expected_effect": "done", "confidence": 0.99},
+            ])
+
+        def plan(self, observation, goal, state):
+            self.states.append(state)
+            return next(self.plans)
+
+    class Verifier:
+        def verify(self, before, after, expected_effect):
+            return {"satisfied": False, "confidence": 0.95, "reason": "row selected"}
+
+    planner = Planner()
+    result = UIActionLoop(runtime, StaticVision(), planner, Verifier()).run(run_id="run", goal="focus Start")
+
+    assert result.status == "complete"
+    assert planner.states[1]["recent_actions"] == [{
+        "action": "click", "target": "Start", "status": "retry", "verification_reason": "row selected",
+    }]
+
+
+def test_action_loop_stops_before_repeating_the_same_unverified_click_a_third_time(tmp_path: Path):
+    windows = StaticWindowProvider(WindowSnapshot(1, (0, 0, 1000, 800)))
+    runtime = RuntimeV2(CaptureProvider(tmp_path, windows), windows, DryRunBackend())
+
+    class Planner:
+        def __init__(self):
+            self.targets = iter(["Start", "row_1.Start", "Start field"])
+
+        def plan(self, observation, goal, state):
+            return {"action": "click", "target": next(self.targets), "point": {"space": "frame_norm", "x": 0.4, "y": 0.5}, "expected_effect": "field focused", "confidence": 0.99}
+
+    class Verifier:
+        def verify(self, before, after, expected_effect):
+            return {"satisfied": False, "confidence": 0.95, "reason": "row selected"}
+
+    with pytest.raises(Exception, match="repeated the same unverified action"):
+        UIActionLoop(runtime, StaticVision(), Planner(), Verifier()).run(run_id="run", goal="focus Start")
 
 
 def test_ui_verifier_converts_observation_image_to_path(tmp_path: Path):

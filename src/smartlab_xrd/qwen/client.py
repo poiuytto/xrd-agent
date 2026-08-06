@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import mimetypes
 import urllib.error
@@ -68,13 +69,18 @@ class QwenClient:
                     "context": context,
                 })
                 return payload
-            except RuntimeError as exc:
+            except _QwenTransportError as exc:
+                last_error = exc
+                if attempt == 0:
+                    self._notify(self.on_retry, {"next_attempt": 2, "error": str(exc), "context": context, "schema_required": list(schema.get("required", []))})
+                    continue
+                error = _endpoint_error(self.endpoint, exc)
                 self._notify(self.on_error, {
-                    "error": str(exc),
+                    "error": str(error),
                     "context": context,
                     "schema_required": list(schema.get("required", [])),
                 })
-                raise
+                raise error from exc
             except (SafetyViolation, TypeError, ValueError, json.JSONDecodeError) as exc:
                 last_error = exc
                 if attempt == 0:
@@ -117,12 +123,19 @@ class QwenClient:
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 return json.loads(response.read().decode())
-        except urllib.error.URLError as exc:
-            reason = getattr(exc, "reason", exc)
-            raise RuntimeError(
-                f"Qwen endpoint unavailable: {self.endpoint} ({reason}). "
-                "Start the OpenAI-compatible Qwen service or pass its reachable URL with --endpoint."
-            ) from exc
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, http.client.HTTPException) as exc:
+            raise _QwenTransportError(str(getattr(exc, "reason", exc))) from exc
+
+
+class _QwenTransportError(RuntimeError):
+    """An idempotent Qwen request can safely be retried once."""
+
+
+def _endpoint_error(endpoint: str, exc: Exception) -> RuntimeError:
+    return RuntimeError(
+        f"Qwen endpoint unavailable after retry: {endpoint} ({exc}). "
+        "Check the OpenAI-compatible Qwen service or pass its reachable URL with --endpoint."
+    )
 
 
 class StaticQwenClient:

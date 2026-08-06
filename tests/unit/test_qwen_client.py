@@ -95,6 +95,35 @@ def test_qwen_client_retries_when_first_json_breaks_action_contract(monkeypatch)
     assert completes[0]["context"] == {"agent": "UIPlannerAgent"}
 
 
+def test_qwen_client_retries_a_connection_reset(monkeypatch):
+    calls = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode()
+
+    def fake_urlopen(request, timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise ConnectionResetError(10054, "connection reset by peer")
+        return Response()
+
+    retries = []
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    result = QwenClient(on_retry=retries.append).complete(prompt="state", schema={"type": "object", "required": []})
+
+    assert result == {}
+    assert len(calls) == 2
+    assert "connection reset" in retries[0]["error"]
+
+
 def test_qwen_client_rejects_punctuation_inside_hotkey_keys(monkeypatch):
     responses = [
         {
