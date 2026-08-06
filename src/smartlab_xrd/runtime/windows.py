@@ -171,7 +171,7 @@ class Win32WindowProvider(WindowProvider):
                 other = self._rect(above)
                 covered += max(0, min(right, other[2]) - max(left, other[0])) * max(0, min(bottom, other[3]) - max(top, other[1]))
             above = self.user32.GetWindow(above, self.GW_HWNDPREV)
-        return min(1.0, covered / area)
+        return _normalize_occlusion_ratio(covered / area)
 
 
 _SHELL_TITLE_MARKERS = (
@@ -195,3 +195,9 @@ def _title_match_rank(title: str, requested: str) -> int:
     if requested_folded in title_folded and not title_folded.startswith(_SHELL_TITLE_MARKERS):
         return 1
     return 0
+
+
+def _normalize_occlusion_ratio(ratio: float) -> float:
+    """Remove sub-pixel/window-border noise while preserving real occlusion."""
+    bounded = min(1.0, max(0.0, ratio))
+    return 0.0 if bounded < 0.001 else bounded
