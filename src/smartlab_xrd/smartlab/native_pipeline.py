@@ -38,6 +38,7 @@ class NativePipelineRunner:
         ui_max_steps: int = 30,
         configuration_readback=None,
         measurement_table=None,
+        output_file_controller=None,
     ) -> None:
         self.run_id = run_id
         self.runtime = runtime
@@ -57,6 +58,7 @@ class NativePipelineRunner:
         self.ui_max_steps = ui_max_steps
         self.configuration_readback = configuration_readback
         self.measurement_table = measurement_table
+        self.output_file_controller = output_file_controller
         self._cycle_number: int | None = None
         self._cycle_data: dict[str, Any] = {}
 
@@ -182,7 +184,24 @@ class NativePipelineRunner:
                 run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:measurement_table",
                 params=params,
             )
-            return {"status": "complete", "setup_steps": setup.steps, "parameters": params.to_dict(), "measurement_table": table}
+            output = None
+            if self.output_file_controller is not None:
+                if params.output_file is None:
+                    raise SafetyViolation(f"{phase} scan has no runner-managed output file")
+                output = self.output_file_controller.write(
+                    run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:output_file",
+                    output_file=params.output_file,
+                )
+                if not output.get("verified", False):
+                    raise SafetyViolation(f"{phase} SmartLab output-file readback failed")
+                self._cycle_data[f"{phase}_output_verified"] = True
+            return {
+                "status": "complete",
+                "setup_steps": setup.steps,
+                "parameters": params.to_dict(),
+                "measurement_table": table,
+                "output_file": output,
+            }
         result = self.ui_loop.run(
             run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:configure",
             goal=(
@@ -230,6 +249,8 @@ class NativePipelineRunner:
     def _run_scan(self, cycle: int, sample: Sample, phase: str, params: ScanParameters):
         if self._cycle_data.get(f"{phase}_verified") is not True:
             raise SafetyViolation(f"{phase} scan cannot run before visual verification")
+        if self.output_file_controller is not None and self._cycle_data.get(f"{phase}_output_verified") is not True:
+            raise SafetyViolation(f"{phase} scan cannot run before SmartLab output-file verification")
         before, plan = self.ui_loop.plan_action(
             f"Locate only the Run button corresponding to the current SmartLab {phase} scan configuration. "
             "Do not click any other control. Return exactly one click action.",

@@ -30,6 +30,7 @@ from .safety.kernel import SafetyKernel
 from .smartlab.goals import CyclePolicy
 from .smartlab.measurement_table import SmartLabMeasurementTable
 from .smartlab.native_pipeline import NativePipelineRunner
+from .smartlab.output_file import SmartLabOutputFile
 from .smartlab.scan_monitor import ScanMonitor
 from .smartlab.workflow import SmartLabWorkflow
 from .xtalyst.adapter import XtalystAdapter
@@ -166,6 +167,12 @@ def native_run(args) -> dict:
         target_window=args.target_window,
         on_action=record_action,
     )
+    output_file = SmartLabOutputFile(
+        runtime,
+        ocr,
+        target_window=args.target_window,
+        on_action=record_action,
+    )
     safety = SafetyKernel(max_cycles=args.max_cycles)
     transport = HttpTransport(args.xtalyst_url, root / "xtalyst", RetryPolicy(attempts=args.xtalyst_attempts, timeout_seconds=args.xtalyst_timeout))
     xtalyst = XtalystAdapter(transport, JobStore(root / "xtalyst" / "jobs.json"))
@@ -188,6 +195,7 @@ def native_run(args) -> dict:
         ui_max_steps=args.ui_max_steps,
         configuration_readback=SmartLabReadback(uia, ocr, target_window=args.target_window),
         measurement_table=measurement_table,
+        output_file_controller=output_file,
     )
     orchestrator = OrchestratorAgent(safety, artifacts, CheckpointStore(root / "checkpoints"), CyclePolicy(max_cycles=args.max_cycles))
     return orchestrator.run_sample(args.run_id, sample, runner)

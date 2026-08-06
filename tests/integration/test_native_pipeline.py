@@ -69,6 +69,15 @@ class FakeMeasurementTable:
         return {"verified": True, "source": "rapidocr", "values": params.to_dict(), "missing": []}
 
 
+class FakeOutputFile:
+    def __init__(self):
+        self.files = []
+
+    def write(self, *, run_id, output_file):
+        self.files.append((run_id, output_file))
+        return {"verified": True, "output_file": str(output_file)}
+
+
 def test_native_pipeline_runs_each_state_and_completes(tmp_path: Path):
     artifacts = ArtifactStore(tmp_path / "artifacts")
     safety = SafetyKernel()
@@ -97,6 +106,7 @@ def test_native_pipeline_uses_measurement_table_without_qwen_for_parameter_write
     artifacts = ArtifactStore(tmp_path / "artifacts")
     safety = SafetyKernel()
     table = FakeMeasurementTable()
+    output_file = FakeOutputFile()
     ui_loop = FakeUiLoop()
     runner = NativePipelineRunner(
         run_id="run-1",
@@ -112,6 +122,7 @@ def test_native_pipeline_uses_measurement_table_without_qwen_for_parameter_write
         output_root=tmp_path / "outputs",
         coarse_parameters=ScanParameters("1D_scan", 5.0, 40.0, 0.02, 10.0),
         measurement_table=table,
+        output_file_controller=output_file,
     )
 
     outcome = OrchestratorAgent(safety, artifacts, CheckpointStore(tmp_path / "checkpoints")).run_sample("run-1", Sample("A", "P", "S"), runner)
@@ -119,4 +130,5 @@ def test_native_pipeline_uses_measurement_table_without_qwen_for_parameter_write
     assert outcome["state"] == "COMPLETE"
     assert len(table.written) == 2
     assert len(table.verified) == 2
+    assert [path.name for _, path in output_file.files] == ["S_coarse.rasx", "S_fine.rasx"]
     assert all("visible fields must show" not in goal for _, goal in ui_loop.goals if _ != "plan")
