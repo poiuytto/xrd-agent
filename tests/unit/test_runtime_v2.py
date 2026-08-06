@@ -75,3 +75,13 @@ def test_dispatch_preserves_non_smartlab_target_for_after_observation(tmp_path):
     receipt = runtime_v2.dispatch(ActionCommand("run", "local-click", observation.frame_id, "click", Point("frame_norm", 0.5, 0.5)))
 
     assert receipt.evidence["after"]["target"] == "local-target"
+
+
+def test_runtime_uses_configured_default_target_for_unqualified_observe(tmp_path: Path):
+    windows = StaticWindowProvider(WindowSnapshot(1, (0, 0, 100, 100), title="SmartLab Studio"))
+    runtime_v2 = RuntimeV2(CaptureProvider(tmp_path, windows), windows, default_target="SmartLab Studio")
+
+    observation = runtime_v2.observe()
+
+    assert observation.target == "SmartLab Studio"
+    assert observation.window_title == "SmartLab Studio"

@@ -162,7 +162,7 @@ def _prepare_native_target(runtime: RuntimeV2, uia: UIAutomationProbe, target_wi
     if observation.occlusion_ratio > 0:
         raise RuntimeError(
             f"SmartLab target window {target_window!r} is occluded "
-            f"(occlusion_ratio={observation.occlusion_ratio:.3f}); close or move the covering window and retry."
+            f"(occlusion_ratio={observation.occlusion_ratio:.6f}); close or move the covering window and retry."
         )
 
 

@@ -26,12 +26,13 @@ class DryRunBackend(RuntimeBackend):
 
 
 class RuntimeV2:
-    def __init__(self, capture: CaptureProvider, windows: WindowProvider, backend: RuntimeBackend | None = None, *, allowed_region: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0), max_occlusion: float = 0.0) -> None:
+    def __init__(self, capture: CaptureProvider, windows: WindowProvider, backend: RuntimeBackend | None = None, *, allowed_region: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0), max_occlusion: float = 0.0, default_target: str = "smartlab") -> None:
         self.capture = capture
         self.windows = windows
         self.backend = backend or DryRunBackend()
         self.allowed_region = allowed_region
         self.max_occlusion = max_occlusion
+        self.default_target = default_target
         self.lease = ActionLease()
         self._receipts: dict[str, ActionReceipt] = {}
         self._lock = threading.Lock()
@@ -39,7 +40,7 @@ class RuntimeV2:
 
     def observe(self, target: str | None = None) -> Observation:
         if target is None:
-            target = self._current_observation.target if self._current_observation is not None else "smartlab"
+            target = self._current_observation.target if self._current_observation is not None else self.default_target
         self._current_observation = self.capture.observe(target)
         return self._current_observation
 

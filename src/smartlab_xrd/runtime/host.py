@@ -13,4 +13,4 @@ def build_windows_runtime(artifact_dir: Path, *, title_contains: str = "SmartLab
     windows = Win32WindowProvider(title_contains=title_contains)
     capture = WindowsCaptureProvider(artifact_dir, windows)
     backend = WindowsInputBackend()
-    return RuntimeV2(capture, windows, backend, max_occlusion=max_occlusion)
+    return RuntimeV2(capture, windows, backend, max_occlusion=max_occlusion, default_target=title_contains)

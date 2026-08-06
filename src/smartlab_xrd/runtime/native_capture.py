@@ -34,6 +34,7 @@ class WindowsCaptureProvider(CaptureProvider):
             foreground=window.foreground,
             occlusion_ratio=window.occlusion_ratio,
             target=target,
+            window_title=window.title,
         )
 
     @staticmethod

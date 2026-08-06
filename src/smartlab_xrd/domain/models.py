@@ -46,6 +46,7 @@ class Observation:
     foreground: bool
     occlusion_ratio: float
     target: str = "smartlab"
+    window_title: str = ""
 
     def __post_init__(self) -> None:
         if not self.frame_id or len(self.capture_rect_px) != 4 or len(self.window_rect_px) != 4:
@@ -68,6 +69,7 @@ class Observation:
             foreground=bool(value["foreground"]),
             occlusion_ratio=float(value["occlusion_ratio"]),
             target=str(value.get("target", "smartlab")),
+            window_title=str(value.get("window_title", "")),
         )
 
 
