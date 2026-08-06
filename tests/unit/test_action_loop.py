@@ -51,6 +51,26 @@ def test_planner_retries_click_without_point(tmp_path: Path):
     assert result["point"]["space"] == "frame_norm"
 
 
+def test_planner_upgrades_general_measurement_open_to_double_click(tmp_path: Path):
+    qwen = StaticQwenClient([
+        {
+            "action": "click",
+            "target": "General Measurement",
+            "point": {"space": "frame_norm", "x": 0.4, "y": 0.5},
+            "expected_effect": "General Measurement configuration is open",
+            "confidence": 0.99,
+        }
+    ])
+
+    result = UIPlannerAgent(qwen).plan(
+        SimpleNamespace(image=str(tmp_path / "frame.png")),
+        "If General Measurement is not open, open it first",
+        {},
+    )
+
+    assert result["action"] == "double_click"
+
+
 def test_action_loop_uses_semantic_locator_before_qwen(tmp_path: Path):
     windows = StaticWindowProvider(WindowSnapshot(1, (0, 0, 1000, 800)))
     runtime = RuntimeV2(CaptureProvider(tmp_path, windows), windows, DryRunBackend())
