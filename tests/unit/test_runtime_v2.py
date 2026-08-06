@@ -85,3 +85,15 @@ def test_runtime_uses_configured_default_target_for_unqualified_observe(tmp_path
 
     assert observation.target == "SmartLab Studio"
     assert observation.window_title == "SmartLab Studio"
+
+
+def test_runtime_waits_for_ui_to_settle_before_capturing_after_frame(tmp_path: Path, monkeypatch):
+    windows = StaticWindowProvider(WindowSnapshot(1, (0, 0, 100, 100)))
+    runtime_v2 = RuntimeV2(CaptureProvider(tmp_path, windows), windows, post_action_delay=0.25)
+    sleeps = []
+    monkeypatch.setattr("smartlab_xrd.runtime.executor.time.sleep", sleeps.append)
+    observation = runtime_v2.observe()
+
+    runtime_v2.dispatch(ActionCommand("run", "settle", observation.frame_id, "click", Point("frame_norm", 0.5, 0.5)))
+
+    assert sleeps == [0.25]

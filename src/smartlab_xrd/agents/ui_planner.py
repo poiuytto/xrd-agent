@@ -37,24 +37,5 @@ class UIPlannerAgent:
                     prompt += " The previous click action was missing point. Retry with the button center as normalized frame_norm x/y."
                     continue
                 raise ValueError("click plans must include a frame_norm point after retry")
-            if _should_open_general_measurement(goal, result):
-                result = {
-                    **result,
-                    "action": "double_click",
-                    "expected_effect": result.get(
-                        "expected_effect", "General Measurement configuration is open"
-                    ),
-                }
             return result
         raise ValueError("planner did not produce an action")
-
-
-def _should_open_general_measurement(goal: str, plan: dict) -> bool:
-    target = str(plan.get("target", "")).casefold()
-    goal_text = str(goal).casefold()
-    effect = str(plan.get("expected_effect", "")).casefold()
-    return (
-        plan.get("action") == "click"
-        and "general measurement" in target
-        and any(token in f"{goal_text} {effect}" for token in ("open", "打开", "configure", "配置"))
-    )

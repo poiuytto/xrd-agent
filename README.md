@@ -42,6 +42,8 @@ python -m smartlab_xrd.cli native-run ... --progress none
 
 `text` 会显示状态机阶段、Qwen 结果、UI 动作验证和扫描/Xtalyst阶段；`jsonl` 适合终端监控或后处理。
 
+真实 Windows UI 动作后的默认稳定等待时间为 0.8 秒，可通过 `--ui-settle-delay 1.5` 调整。
+
 `native-goal` / `native-run` 执行动作前会尝试通过 UIA 将目标窗口置于前台，并拒绝终端遮挡或非前台状态；如果聚焦失败，请检查 `--target-window` 与 `native-check` 输出后再重试。
 
 独立的新版本 SmartLab XRD agent。项目围绕明确的 seam 组织：Qwen 只观察和提议，GUI Runtime v2 只负责窗口锚定输入，Safety Kernel 负责确定性审批，Orchestrator 只管理状态和结果。

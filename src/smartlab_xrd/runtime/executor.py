@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any
 
 from ..domain.errors import SafetyViolation, StaleActionError
@@ -26,13 +27,16 @@ class DryRunBackend(RuntimeBackend):
 
 
 class RuntimeV2:
-    def __init__(self, capture: CaptureProvider, windows: WindowProvider, backend: RuntimeBackend | None = None, *, allowed_region: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0), max_occlusion: float = 0.0, default_target: str = "smartlab") -> None:
+    def __init__(self, capture: CaptureProvider, windows: WindowProvider, backend: RuntimeBackend | None = None, *, allowed_region: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0), max_occlusion: float = 0.0, default_target: str = "smartlab", post_action_delay: float = 0.0) -> None:
         self.capture = capture
         self.windows = windows
         self.backend = backend or DryRunBackend()
         self.allowed_region = allowed_region
         self.max_occlusion = max_occlusion
         self.default_target = default_target
+        if post_action_delay < 0:
+            raise ValueError("post_action_delay must be non-negative")
+        self.post_action_delay = post_action_delay
         self.lease = ActionLease()
         self._receipts: dict[str, ActionReceipt] = {}
         self._lock = threading.Lock()
@@ -63,6 +67,8 @@ class RuntimeV2:
             self._validate(command, before)
             point_px = self._to_screen_point(command.point, before)
             self.backend.execute(command, point_px)
+            if self.post_action_delay:
+                time.sleep(self.post_action_delay)
             after = self.observe()
             receipt = ActionReceipt(
                 action_id=command.action_id,
