@@ -30,6 +30,18 @@ python -m smartlab_xrd.cli local-smartlab-run `
 
 该命令用于验证 LLM 和状态机，不会驱动 SmartLab 硬件。实际接入仪器仍需先执行 `native-check` / `native-ui-check`，再进行人工确认和低风险短扫描。
 
+## 中间过程输出
+
+`native-run` 和 `local-smartlab-run` 默认将中间过程写到 stderr，最终 JSON 仍写到 stdout：
+
+```powershell
+python -m smartlab_xrd.cli native-run ... --progress text
+python -m smartlab_xrd.cli native-run ... --progress jsonl 2> .\artifacts\progress.jsonl
+python -m smartlab_xrd.cli native-run ... --progress none
+```
+
+`text` 会显示状态机阶段、Qwen 结果、UI 动作验证和扫描/Xtalyst阶段；`jsonl` 适合终端监控或后处理。
+
 独立的新版本 SmartLab XRD agent。项目围绕明确的 seam 组织：Qwen 只观察和提议，GUI Runtime v2 只负责窗口锚定输入，Safety Kernel 负责确定性审批，Orchestrator 只管理状态和结果。
 
 当前版本提供：

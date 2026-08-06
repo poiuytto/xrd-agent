@@ -8,14 +8,18 @@ from smartlab_xrd.qwen.contracts import ACTION_SCHEMA, normalize_contract_payloa
 
 
 def test_qwen_connection_error_explains_how_to_recover(monkeypatch):
+    errors = []
+
     def refused(*args, **kwargs):
         raise urllib.error.URLError(ConnectionRefusedError(10061, "connection refused"))
 
     monkeypatch.setattr("urllib.request.urlopen", refused)
     with pytest.raises(RuntimeError, match="Qwen endpoint unavailable"):
-        QwenClient("http://127.0.0.1:8000/v1/chat/completions").complete(
-            prompt="state", schema={"type": "object", "required": []}
+        QwenClient("http://127.0.0.1:8000/v1/chat/completions", on_error=errors.append).complete(
+            prompt="state", schema={"type": "object", "required": []}, context={"agent": "TestAgent"}
         )
+    assert errors[0]["context"] == {"agent": "TestAgent"}
+    assert "endpoint unavailable" in errors[0]["error"]
 
 
 def test_qwen_client_uses_qwen36_request_options(monkeypatch):
@@ -76,11 +80,40 @@ def test_qwen_client_retries_when_first_json_breaks_action_contract(monkeypatch)
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
 
-    result = QwenClient().complete(prompt="plan one action", schema=ACTION_SCHEMA)
+    starts, retries, completes = [], [], []
+    result = QwenClient(
+        on_start=starts.append,
+        on_retry=retries.append,
+        on_complete=completes.append,
+    ).complete(prompt="plan one action", schema=ACTION_SCHEMA, context={"agent": "UIPlannerAgent"})
 
     assert result["action"] == "complete"
     assert len(requests) == 2
     assert "target" in requests[1]["messages"][0]["content"][0]["text"]
+    assert [item["attempt"] for item in starts] == [1, 2]
+    assert retries[0]["next_attempt"] == 2
+    assert completes[0]["context"] == {"agent": "UIPlannerAgent"}
+
+
+def test_qwen_client_reports_contract_error_after_retry(monkeypatch):
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": '{"action":"click"}'}}]}).encode()
+
+    errors = []
+    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: Response())
+    with pytest.raises(Exception, match="failed contract after retry"):
+        QwenClient(on_error=errors.append).complete(
+            prompt="plan", schema=ACTION_SCHEMA, context={"agent": "UIPlannerAgent"}
+        )
+    assert len(errors) == 1
+    assert errors[0]["context"] == {"agent": "UIPlannerAgent"}
 
 
 def test_qwen_client_normalizes_safe_action_aliases(monkeypatch):

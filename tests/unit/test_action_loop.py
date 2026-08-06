@@ -79,7 +79,7 @@ def test_ui_verifier_converts_observation_image_to_path(tmp_path: Path):
         image = None
         images = None
 
-        def complete(self, *, prompt, image=None, images=None, schema):
+        def complete(self, *, prompt, image=None, images=None, schema, context=None):
             self.image = image
             self.images = images
             return {"satisfied": True, "confidence": 0.99, "reason": "ok"}

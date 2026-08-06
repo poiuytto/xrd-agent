@@ -17,6 +17,7 @@ from .artifacts.store import ArtifactStore
 from .domain.events import Event
 from .domain.models import Sample, ScanParameters
 from .local_xtalyst import LocalXtalystTransport
+from .observability import ProgressReporter
 from .orchestrator.agent import OrchestratorAgent
 from .orchestrator.checkpoints import CheckpointStore
 from .qwen.client import QwenClient, RecordingQwenClient
@@ -46,6 +47,7 @@ def run_local_smartlab(
     timeout: float = 180.0,
     qwen_timeout: float = 300.0,
     ui_max_steps: int = 20,
+    progress_mode: str = "text",
 ) -> dict[str, Any]:
     """Run the production state machine against a local SmartLab UI simulator.
 
@@ -53,6 +55,7 @@ def run_local_smartlab(
     remote Xtalyst HTTP server are replaced by deterministic local behavior.
     """
     root.mkdir(parents=True, exist_ok=True)
+    progress = ProgressReporter(progress_mode)
     output_root = root / "outputs"
     cycle_root = output_root / sample_no / "cycle_01"
     coarse_output = cycle_root / f"{sample_no}_coarse.rasx"
@@ -74,7 +77,7 @@ def run_local_smartlab(
     try:
         runtime = build_windows_runtime(root, title_contains=target_window)
         _wait_for_window(runtime, target_window, timeout)
-        qwen = RecordingQwenClient(QwenClient(endpoint, model=model, timeout=qwen_timeout), root / "qwen" / "calls.json")
+        qwen = RecordingQwenClient(QwenClient(endpoint, model=model, timeout=qwen_timeout, on_complete=progress.qwen, on_start=progress.qwen_start, on_retry=progress.qwen_retry, on_error=progress.qwen_error), root / "qwen" / "calls.json")
         uia = UIAutomationProbe()
         ocr = RapidOCREngine()
         locator = SmartLabLocator(uia, ocr, target_window=target_window)
@@ -84,9 +87,10 @@ def run_local_smartlab(
             UIPlannerAgent(qwen),
             UIVerifierAgent(qwen),
             locator=locator,
+            on_action=progress.action,
         )
         safety = SafetyKernel(max_cycles=1)
-        artifacts = ArtifactStore(root)
+        artifacts = ArtifactStore(root, event_sink=progress.emit)
         xtalyst_transport = LocalXtalystTransport(trace_path=root / "xtalyst" / "calls.json")
         xtalyst = XtalystAdapter(xtalyst_transport, JobStore(root / "xtalyst" / "jobs.json"))
         runner = NativePipelineRunner(

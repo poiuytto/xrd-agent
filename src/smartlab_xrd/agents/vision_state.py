@@ -19,4 +19,5 @@ class VisionStateAgent:
             ),
             image=Path(observation.image),
             schema=UI_STATE_SCHEMA,
+            context={"agent": "VisionStateAgent"},
         )

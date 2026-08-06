@@ -26,11 +26,20 @@ class QwenClient:
         max_tokens: int = 1024,
         temperature: float = 0.7,
         enable_thinking: bool = False,
+        on_complete=None,
+        on_start=None,
+        on_retry=None,
+        on_error=None,
     ) -> None:
         self.endpoint, self.model, self.timeout = endpoint, model, timeout
         self.max_tokens, self.temperature, self.enable_thinking = max_tokens, temperature, enable_thinking
+        self.on_complete = on_complete
+        self.on_start = on_start
+        self.on_retry = on_retry
+        self.on_error = on_error
 
-    def complete(self, *, prompt: str, image: Path | None = None, images: list[Path] | None = None, schema: dict[str, Any]) -> dict[str, Any]:
+    def complete(self, *, prompt: str, image: Path | None = None, images: list[Path] | None = None, schema: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+        context = context or {}
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
         image_paths = list(images or [])
         if image is not None:
@@ -45,21 +54,48 @@ class QwenClient:
         payload: Any = None
         for attempt in range(2):
             try:
+                self._notify(self.on_start, {"attempt": attempt + 1, "context": context, "schema_required": list(schema.get("required", []))})
                 raw = self._request(content, request_prompt)
                 payload = normalize_contract_payload(_decode_payload(raw), schema)
                 validate_contract(payload, schema)
+                self._notify(self.on_complete, {
+                    "index": None,
+                    "model": self.model,
+                    "image": str(image) if image is not None else None,
+                    "images": [str(path) for path in (images or [])],
+                    "schema_required": list(schema.get("required", [])),
+                    "response": payload,
+                    "context": context,
+                })
                 return payload
+            except RuntimeError as exc:
+                self._notify(self.on_error, {
+                    "error": str(exc),
+                    "context": context,
+                    "schema_required": list(schema.get("required", [])),
+                })
+                raise
             except (SafetyViolation, TypeError, ValueError, json.JSONDecodeError) as exc:
                 last_error = exc
                 if attempt == 0:
+                    self._notify(self.on_retry, {"next_attempt": 2, "error": str(exc), "context": context, "schema_required": list(schema.get("required", []))})
                     request_prompt = (
                         f"{prompt}\n\n{contract_hint}\n"
                         f"The previous output violated the contract ({exc}). Retry with a complete JSON object only; "
                         "do not add explanation, Markdown, or omitted fields."
                     )
+        self._notify(self.on_error, {"error": str(last_error), "context": context, "schema_required": list(schema.get("required", []))})
         raise SafetyViolation(
             f"Qwen response failed contract after retry: {last_error}; {_response_summary(payload)}"
         ) from last_error
+
+    @staticmethod
+    def _notify(callback, info: dict[str, Any]) -> None:
+        if callback is not None:
+            try:
+                callback(info)
+            except Exception:
+                pass
 
     def _request(self, content: list[dict[str, Any]], prompt: str) -> dict[str, Any]:
         request_content = list(content)
@@ -93,7 +129,7 @@ class StaticQwenClient:
     def __init__(self, responses: list[dict[str, Any]]) -> None:
         self.responses = list(responses)
 
-    def complete(self, *, prompt: str, image: Path | None = None, images: list[Path] | None = None, schema: dict[str, Any]) -> dict[str, Any]:
+    def complete(self, *, prompt: str, image: Path | None = None, images: list[Path] | None = None, schema: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.responses:
             raise RuntimeError("no static Qwen response left")
         response = normalize_contract_payload(self.responses.pop(0), schema)
@@ -110,8 +146,8 @@ class RecordingQwenClient:
         self.calls: list[dict[str, Any]] = []
         self.trace_path.parent.mkdir(parents=True, exist_ok=True)
 
-    def complete(self, *, prompt: str, image: Path | None = None, images: list[Path] | None = None, schema: dict[str, Any]) -> dict[str, Any]:
-        result = self.client.complete(prompt=prompt, image=image, images=images, schema=schema)
+    def complete(self, *, prompt: str, image: Path | None = None, images: list[Path] | None = None, schema: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+        result = self.client.complete(prompt=prompt, image=image, images=images, schema=schema, context=context)
         self.calls.append({
             "index": len(self.calls) + 1,
             "prompt": prompt,

@@ -22,4 +22,5 @@ class UIVerifierAgent:
                     "reason": {"type": "string"},
                 },
             },
+            context={"agent": "UIVerifierAgent"},
         )

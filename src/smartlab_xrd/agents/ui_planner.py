@@ -21,7 +21,12 @@ class UIPlannerAgent:
             "Return only JSON, without Markdown or explanation."
         )
         for attempt in range(2):
-            result = self.qwen.complete(prompt=prompt, image=Path(observation.image), schema=ACTION_SCHEMA)
+            result = self.qwen.complete(
+                prompt=prompt,
+                image=Path(observation.image),
+                schema=ACTION_SCHEMA,
+                context={"agent": "UIPlannerAgent"},
+            )
             if float(result["confidence"]) < self.min_confidence:
                 raise ValueError("planner confidence is below the configured threshold")
             if result["action"] in {"click", "double_click"} and "point" not in result:

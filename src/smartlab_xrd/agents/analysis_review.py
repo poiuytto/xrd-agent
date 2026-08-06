@@ -14,6 +14,7 @@ class AnalysisReviewAgent:
                 f"complete, repeat_cycle, or manual_review. Result: {result}. Return only JSON."
             ),
             schema=ANALYSIS_REVIEW_SCHEMA,
+            context={"agent": "AnalysisReviewAgent"},
         )
         if float(decision["confidence"]) < self.min_confidence:
             decision = {**decision, "decision": "manual_review", "reason": "review confidence below threshold"}

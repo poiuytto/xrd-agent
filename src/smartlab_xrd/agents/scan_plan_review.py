@@ -15,6 +15,7 @@ class ScanPlanReviewAgent:
                 "Return only JSON with approved, confidence, and reason."
             ),
             schema=SCAN_PLAN_REVIEW_SCHEMA,
+            context={"agent": "ScanPlanReviewAgent"},
         )
         if float(decision["confidence"]) < self.min_confidence:
             return {**decision, "approved": False, "reason": "review confidence below threshold"}

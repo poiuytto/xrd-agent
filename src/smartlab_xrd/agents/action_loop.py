@@ -17,29 +17,38 @@ class UIActionLoopResult:
 class UIActionLoop:
     """Execute one Qwen-planned atomic action per observation/verification cycle."""
 
-    def __init__(self, runtime, vision, planner, verifier, locator=None, *, locator_min_confidence: float = 0.8) -> None:
+    def __init__(self, runtime, vision, planner, verifier, locator=None, *, locator_min_confidence: float = 0.8, on_action=None) -> None:
         self.runtime = runtime
         self.vision = vision
         self.planner = planner
         self.verifier = verifier
         self.locator = locator
         self.locator_min_confidence = locator_min_confidence
+        self.on_action = on_action
 
     def run(self, *, run_id: str, goal: str, max_steps: int = 20, semantic_target: tuple[str, ...] | None = None) -> UIActionLoopResult:
         history: list[dict[str, Any]] = []
         for step in range(1, max_steps + 1):
-            before, plan = self.plan_action(goal, semantic_target=semantic_target)
-            if plan["action"] == "complete":
-                return UIActionLoopResult("complete", step - 1, history)
-            receipt, verification = self.execute_plan(
-                run_id=f"{run_id}:action_{step:06d}",
-                before=before,
-                plan=plan,
-            )
-            record = {"step": step, "plan": plan, "receipt": receipt.to_dict(), "verification": verification}
-            history.append(record)
-            if not verification.get("satisfied", False):
-                raise SafetyViolation(f"UI postcondition failed: {verification.get('reason', 'unknown reason')}")
+            plan = {}
+            try:
+                before, plan = self.plan_action(goal, semantic_target=semantic_target)
+                if plan["action"] == "complete":
+                    return UIActionLoopResult("complete", step - 1, history)
+                receipt, verification = self.execute_plan(
+                    run_id=f"{run_id}:action_{step:06d}",
+                    before=before,
+                    plan=plan,
+                )
+                record = {"step": step, "status": "ok", "plan": plan, "receipt": receipt.to_dict(), "verification": verification}
+                history.append(record)
+                if self.on_action is not None:
+                    self.on_action(record)
+                if not verification.get("satisfied", False):
+                    raise SafetyViolation(f"UI postcondition failed: {verification.get('reason', 'unknown reason')}")
+            except Exception as exc:
+                if self.on_action is not None:
+                    self.on_action({"step": step, "status": "failed", "plan": plan, "error": str(exc)})
+                raise
         raise SafetyViolation(f"UI action loop exceeded max_steps={max_steps}")
 
     def plan_action(self, goal: str, *, semantic_target: tuple[str, ...] | None = None):
