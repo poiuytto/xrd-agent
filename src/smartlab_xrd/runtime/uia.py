@@ -51,6 +51,18 @@ class UIAutomationProbe:
         controls = [self._describe(control) for control in self._controls(window)]
         return {"target": target, "available": True, "controls": [item.to_dict() for item in controls if item]}
 
+    def focus(self, target: str) -> bool:
+        """Best-effortly bring the target window to the foreground through UIA."""
+        window = self._find_window(target)
+        if window is None:
+            return False
+        try:
+            window.set_focus()
+            return True
+        except Exception as exc:
+            self.error = f"UIA could not focus target window: {exc}"
+            return False
+
     def locate(self, target: str, labels: tuple[str, ...], *, control_types: tuple[str, ...] = ()) -> UIAElement | None:
         window = self._find_window(target)
         if window is None:

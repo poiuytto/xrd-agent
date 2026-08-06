@@ -93,13 +93,15 @@ def native_ui_check(root: Path, target_window: str) -> dict:
 
 def native_goal(root: Path, target_window: str, endpoint: str, model: str, goal: str, max_steps: int, progress_mode: str = "text") -> dict:
     progress = ProgressReporter(progress_mode)
+    uia = UIAutomationProbe()
     runtime = build_windows_runtime(root, title_contains=target_window)
+    _prepare_native_target(runtime, uia, target_window)
     artifacts = ArtifactStore(root, event_sink=progress.emit)
     qwen = QwenClient(endpoint, model=model, on_complete=progress.qwen, on_start=progress.qwen_start, on_retry=progress.qwen_retry, on_error=progress.qwen_error)
     def on_action(record):
         progress.action(record)
         artifacts.append(Event("ui_action_progress", "native_goal", record))
-    loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen), locator=build_ui_locator(target_window), on_action=on_action)
+    loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen), locator=SmartLabLocator(uia, RapidOCREngine(), target_window=target_window), on_action=on_action)
     result = loop.run(run_id="native_goal", goal=goal, max_steps=max_steps)
     for item in result.history:
         action_id = item["receipt"]["action_id"]
@@ -114,9 +116,10 @@ def native_run(args) -> dict:
     progress = ProgressReporter(args.progress)
     elements = tuple(item.strip() for item in args.elements.split(",") if item.strip())
     sample = Sample(args.appointment_no, args.project_no, args.sample_no, elements, args.crystal_system or None)
-    runtime = build_windows_runtime(root, title_contains=args.target_window)
-    qwen = QwenClient(args.endpoint, model=args.model, timeout=args.qwen_timeout, on_complete=progress.qwen, on_start=progress.qwen_start, on_retry=progress.qwen_retry, on_error=progress.qwen_error)
     uia = UIAutomationProbe()
+    runtime = build_windows_runtime(root, title_contains=args.target_window)
+    _prepare_native_target(runtime, uia, args.target_window)
+    qwen = QwenClient(args.endpoint, model=args.model, timeout=args.qwen_timeout, on_complete=progress.qwen, on_start=progress.qwen_start, on_retry=progress.qwen_retry, on_error=progress.qwen_error)
     ocr = RapidOCREngine()
     ui_loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen), locator=SmartLabLocator(uia, ocr, target_window=args.target_window), on_action=progress.action)
     safety = SafetyKernel(max_cycles=args.max_cycles)
@@ -144,6 +147,23 @@ def native_run(args) -> dict:
     )
     orchestrator = OrchestratorAgent(safety, artifacts, CheckpointStore(root / "checkpoints"), CyclePolicy(max_cycles=args.max_cycles))
     return orchestrator.run_sample(args.run_id, sample, runner)
+
+
+def _prepare_native_target(runtime: RuntimeV2, uia: UIAutomationProbe, target_window: str) -> None:
+    """Focus and validate the native target before sending a Qwen screenshot."""
+    uia.focus(target_window)
+    observation = runtime.observe(target_window)
+    if not observation.foreground:
+        detail = uia.error or "the target window is not foreground"
+        raise RuntimeError(
+            f"SmartLab target window {target_window!r} is not foreground; {detail}. "
+            "Bring SmartLab to the foreground and retry."
+        )
+    if observation.occlusion_ratio > 0:
+        raise RuntimeError(
+            f"SmartLab target window {target_window!r} is occluded "
+            f"(occlusion_ratio={observation.occlusion_ratio:.3f}); close or move the covering window and retry."
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
