@@ -17,7 +17,10 @@ class UIPlannerAgent:
             "Return action, target, expected_effect, and confidence. "
             "For click or double_click, also return a point with space=frame_norm and x/y in [0,1]. "
             "For type_text, return text. Before type_text, the target field must already be focused; "
-            "if it is not focused, plan a click on that field first. For press, return key. For hotkey, return keys. "
+            "if it is not focused, plan a click on that field first. For press, return one key name. "
+            "For hotkey, return keys as a non-empty array using only letters, digits, or named keys "
+            "ctrl, alt, shift, win, tab, enter, esc, space, arrows, home, end, delete, or f1-f12; "
+            "do not include punctuation characters or comma separators as array items. "
             "Return only JSON, without Markdown or explanation."
         )
         for attempt in range(2):

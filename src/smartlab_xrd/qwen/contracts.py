@@ -59,6 +59,13 @@ _ACTION_ALIASES = {
     "finish": "complete",
 }
 
+_VIRTUAL_KEY_NAMES = {
+    "backspace", "tab", "enter", "shift", "ctrl", "alt", "esc", "escape",
+    "space", "left", "up", "right", "down", "home", "end", "delete",
+    "win", "windows", "meta", "command",
+    "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+}
+
 
 def normalize_contract_payload(payload: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
     """Normalize only explicitly safe aliases before strict contract validation."""
@@ -91,3 +98,19 @@ def validate_contract(payload: dict[str, Any], schema: dict[str, Any]) -> None:
         point = payload["point"]
         if not isinstance(point, dict) or point.get("space") != "frame_norm" or not all(0 <= float(point.get(name, -1)) <= 1 for name in ("x", "y")):
             raise SafetyViolation("Qwen point must be frame_norm and normalized")
+    action = payload.get("action")
+    if action == "type_text" and not isinstance(payload.get("text"), str):
+        raise SafetyViolation("type_text actions require a text string")
+    if action == "press" and not _is_virtual_key(payload.get("key")):
+        raise SafetyViolation("press actions require one supported virtual key")
+    if action == "hotkey":
+        keys = payload.get("keys")
+        if not isinstance(keys, list) or not keys or not all(_is_virtual_key(key) for key in keys):
+            raise SafetyViolation("hotkey actions require a non-empty keys list of supported virtual keys")
+
+
+def _is_virtual_key(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    key = value.strip().casefold()
+    return len(key) == 1 and key.isalnum() or key in _VIRTUAL_KEY_NAMES

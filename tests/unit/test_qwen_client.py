@@ -95,6 +95,40 @@ def test_qwen_client_retries_when_first_json_breaks_action_contract(monkeypatch)
     assert completes[0]["context"] == {"agent": "UIPlannerAgent"}
 
 
+def test_qwen_client_rejects_punctuation_inside_hotkey_keys(monkeypatch):
+    responses = [
+        {
+            "choices": [{
+                "message": {
+                    "content": '{"action":"hotkey","target":"window_switcher","keys":["win",","] ,"expected_effect":"switch window","confidence":0.95}'
+                }
+            }]
+        },
+        {
+            "choices": [{
+                "message": {
+                    "content": '{"action":"hotkey","target":"window_switcher","keys":["win","tab"],"expected_effect":"switch window","confidence":0.95}'
+                }
+            }]
+        },
+    ]
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps(responses.pop(0)).encode()
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: Response())
+    result = QwenClient().complete(prompt="switch window", schema=ACTION_SCHEMA)
+
+    assert result["keys"] == ["win", "tab"]
+
+
 def test_qwen_client_reports_contract_error_after_retry(monkeypatch):
     class Response:
         def __enter__(self):
@@ -126,7 +160,7 @@ def test_qwen_client_normalizes_safe_action_aliases(monkeypatch):
 
         def read(self):
             return json.dumps({
-                "choices": [{"message": {"content": '{"action":"填写","target":"Start","expected_effect":"filled","confidence":0.99}'}}]
+                "choices": [{"message": {"content": '{"action":"填写","target":"Start","text":"5","expected_effect":"filled","confidence":0.99}'}}]
             }).encode()
 
     monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: Response())

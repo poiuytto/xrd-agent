@@ -46,7 +46,8 @@ class WindowsInputBackend(RuntimeBackend):
         "up": 0x26, "right": 0x27, "down": 0x28, "home": 0x24, "end": 0x23,
         "delete": 0x2E, "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73,
         "f5": 0x74, "f6": 0x75, "f7": 0x76, "f8": 0x77, "f9": 0x78,
-        "f10": 0x79, "f11": 0x7A, "f12": 0x7B,
+        "f10": 0x79, "f11": 0x7A, "f12": 0x7B, "win": 0x5B, "windows": 0x5B,
+        "meta": 0x5B, "command": 0x5B,
     }
 
     def __init__(self, *, inter_action_delay: float = 0.05) -> None:
@@ -108,7 +109,7 @@ class WindowsInputBackend(RuntimeBackend):
             self._key_vk(vk, True)
 
     def _virtual_key(self, key: str) -> int:
-        normalized = key.casefold()
+        normalized = key.strip().casefold()
         if normalized in self._VK:
             return self._VK[normalized]
         if len(key) == 1 and key.isalnum():
