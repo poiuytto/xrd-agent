@@ -8,7 +8,13 @@ class AnalysisReviewAgent:
         self.qwen, self.min_confidence = qwen, min_confidence
 
     def review(self, result: dict) -> dict:
-        decision = self.qwen.complete(prompt=f"审核 Xtalyst 分析结果并给出 complete/repeat_cycle/manual_review：{result}", schema=ANALYSIS_REVIEW_SCHEMA)
+        decision = self.qwen.complete(
+            prompt=(
+                "Review the Xtalyst analysis result and choose exactly one decision: "
+                f"complete, repeat_cycle, or manual_review. Result: {result}. Return only JSON."
+            ),
+            schema=ANALYSIS_REVIEW_SCHEMA,
+        )
         if float(decision["confidence"]) < self.min_confidence:
             decision = {**decision, "decision": "manual_review", "reason": "review confidence below threshold"}
         return decision

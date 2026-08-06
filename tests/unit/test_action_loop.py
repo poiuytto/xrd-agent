@@ -77,13 +77,15 @@ def test_action_loop_uses_semantic_locator_before_qwen(tmp_path: Path):
 def test_ui_verifier_converts_observation_image_to_path(tmp_path: Path):
     class Qwen:
         image = None
+        images = None
 
-        def complete(self, *, prompt, image, schema):
+        def complete(self, *, prompt, image=None, images=None, schema):
             self.image = image
+            self.images = images
             return {"satisfied": True, "confidence": 0.99, "reason": "ok"}
 
     qwen = Qwen()
     result = UIVerifierAgent(qwen).verify(None, SimpleNamespace(image=str(tmp_path / "after.png")), "done")
 
     assert result["satisfied"] is True
-    assert qwen.image == tmp_path / "after.png"
+    assert qwen.images == [tmp_path / "after.png"]

@@ -4,7 +4,7 @@ import json
 import pytest
 
 from smartlab_xrd.qwen.client import QwenClient
-from smartlab_xrd.qwen.contracts import ACTION_SCHEMA
+from smartlab_xrd.qwen.contracts import ACTION_SCHEMA, normalize_contract_payload, validate_contract
 
 
 def test_qwen_connection_error_explains_how_to_recover(monkeypatch):
@@ -101,3 +101,37 @@ def test_qwen_client_normalizes_safe_action_aliases(monkeypatch):
     result = QwenClient().complete(prompt="fill one field", schema=ACTION_SCHEMA)
 
     assert result["action"] == "type_text"
+
+
+def test_qwen_client_can_send_before_and_after_images(monkeypatch, tmp_path):
+    (tmp_path / "before.png").write_bytes(b"before")
+    (tmp_path / "after.png").write_bytes(b"after")
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps({"choices": [{"message": {"content": '{"ok":true}'}}]}).encode()
+
+    requests = []
+    monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: (requests.append(json.loads(request.data)) or Response()))
+    QwenClient().complete(
+        prompt="compare",
+        images=[tmp_path / "before.png", tmp_path / "after.png"],
+        schema={"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
+    )
+    assert len(requests[0]["messages"][0]["content"]) == 3
+
+
+def test_qwen_contract_rejects_points_without_explicit_coordinate_space():
+    result = normalize_contract_payload({"point": {"x": 0.2, "y": 0.4}}, ACTION_SCHEMA)
+    assert "space" not in result["point"]
+    with pytest.raises(Exception, match="frame_norm"):
+        validate_contract({**result, "action": "click", "target": "Run", "expected_effect": "clicked", "confidence": 0.99}, ACTION_SCHEMA)
+
+    pixel_like = normalize_contract_payload({"point": {"x": 200, "y": 400}}, ACTION_SCHEMA)
+    assert "space" not in pixel_like["point"]

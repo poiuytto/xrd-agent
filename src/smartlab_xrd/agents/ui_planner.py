@@ -11,10 +11,14 @@ class UIPlannerAgent:
 
     def plan(self, observation, goal: str, state: dict) -> dict:
         prompt = (
-            f"目标：{goal}\n当前状态：{state}\n只规划一个原子 GUI 动作。"
-            "必须返回 action、target、expected_effect、confidence。"
-            "click 或 double_click 必须额外返回 point，point.space 必须是 frame_norm，x/y 必须在 0 到 1 之间。"
-            "只输出 JSON，不要输出解释或 Markdown。"
+            f"Goal: {goal}\nCurrent structured state: {state}\n"
+            "Plan exactly one atomic GUI action. Prefer an existing visible control. "
+            "If the goal is already satisfied, return action=complete instead of repeating a button click. "
+            "Return action, target, expected_effect, and confidence. "
+            "For click or double_click, also return a point with space=frame_norm and x/y in [0,1]. "
+            "For type_text, return text. Before type_text, the target field must already be focused; "
+            "if it is not focused, plan a click on that field first. For press, return key. For hotkey, return keys. "
+            "Return only JSON, without Markdown or explanation."
         )
         for attempt in range(2):
             result = self.qwen.complete(prompt=prompt, image=Path(observation.image), schema=ACTION_SCHEMA)
@@ -22,7 +26,7 @@ class UIPlannerAgent:
                 raise ValueError("planner confidence is below the configured threshold")
             if result["action"] in {"click", "double_click"} and "point" not in result:
                 if attempt == 0:
-                    prompt += " 上一条 click 动作缺少 point；请重新输出，并给出按钮中心的 frame_norm 坐标。"
+                    prompt += " The previous click action was missing point. Retry with the button center as normalized frame_norm x/y."
                     continue
                 raise ValueError("click plans must include a frame_norm point after retry")
             return result

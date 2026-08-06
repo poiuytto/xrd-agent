@@ -9,7 +9,11 @@ class ScanPlanReviewAgent:
 
     def review(self, *, sample: dict, advice: dict) -> dict:
         decision = self.qwen.complete(
-            prompt=f"审核 Xtalyst Scan Advisor 精扫参数是否符合样品和测量目标。样品：{sample}。建议：{advice}。只输出 JSON。",
+            prompt=(
+                "Review whether the Xtalyst Scan Advisor fine-scan parameters are safe and "
+                f"consistent with the sample and measurement goal. Sample: {sample}. Advice: {advice}. "
+                "Return only JSON with approved, confidence, and reason."
+            ),
             schema=SCAN_PLAN_REVIEW_SCHEMA,
         )
         if float(decision["confidence"]) < self.min_confidence:

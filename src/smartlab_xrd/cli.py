@@ -9,7 +9,7 @@ from .agents.analysis_review import AnalysisReviewAgent
 from .domain.events import Event
 from .agents.action_loop import UIActionLoop
 from .agents.scan_plan_review import ScanPlanReviewAgent
-from .agents.ui_locator import SmartLabLocator
+from .agents.ui_locator import SmartLabLocator, SmartLabReadback
 from .agents.ui_planner import UIPlannerAgent
 from .agents.ui_verifier import UIVerifierAgent
 from .agents.vision_state import VisionStateAgent
@@ -24,6 +24,7 @@ from .runtime.uia import UIAutomationProbe
 from .qwen.client import DEFAULT_QWEN_ENDPOINT, DEFAULT_QWEN_MODEL, QwenClient
 from .runtime.windows import StaticWindowProvider, WindowSnapshot
 from .local_closed_loop import run_local_closed_loop
+from .local_smartlab_run import run_local_smartlab
 from .safety.kernel import SafetyKernel
 from .smartlab.goals import CyclePolicy
 from .smartlab.native_pipeline import NativePipelineRunner
@@ -109,7 +110,9 @@ def native_run(args) -> dict:
     sample = Sample(args.appointment_no, args.project_no, args.sample_no, elements, args.crystal_system or None)
     runtime = build_windows_runtime(root, title_contains=args.target_window)
     qwen = QwenClient(args.endpoint, model=args.model, timeout=args.qwen_timeout)
-    ui_loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen), locator=build_ui_locator(args.target_window))
+    uia = UIAutomationProbe()
+    ocr = RapidOCREngine()
+    ui_loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen), locator=SmartLabLocator(uia, ocr, target_window=args.target_window))
     safety = SafetyKernel(max_cycles=args.max_cycles)
     artifacts = ArtifactStore(root)
     transport = HttpTransport(args.xtalyst_url, root / "xtalyst", RetryPolicy(attempts=args.xtalyst_attempts, timeout_seconds=args.xtalyst_timeout))
@@ -131,6 +134,7 @@ def native_run(args) -> dict:
         xtalyst_timeout=args.xtalyst_job_timeout,
         xtalyst_poll_interval=args.xtalyst_poll_interval,
         ui_max_steps=args.ui_max_steps,
+        configuration_readback=SmartLabReadback(uia, ocr, target_window=args.target_window),
     )
     orchestrator = OrchestratorAgent(safety, artifacts, CheckpointStore(root / "checkpoints"), CyclePolicy(max_cycles=args.max_cycles))
     return orchestrator.run_sample(args.run_id, sample, runner)
@@ -145,6 +149,19 @@ def main(argv: list[str] | None = None) -> int:
     local_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts-local"))
     local_parser.add_argument("--target-window", default="LABXRD Local Target")
     local_parser.add_argument("--timeout", type=float, default=30.0)
+    sim_parser = sub.add_parser("local-smartlab-run", help="run the full SmartLab UI/state-machine loop against a local simulator with real Qwen")
+    sim_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts-local-smartlab"))
+    sim_parser.add_argument("--endpoint", default=DEFAULT_QWEN_ENDPOINT)
+    sim_parser.add_argument("--model", default=DEFAULT_QWEN_MODEL)
+    sim_parser.add_argument("--run-id", default="local-smartlab-run")
+    sim_parser.add_argument("--appointment-no", default="A01")
+    sim_parser.add_argument("--project-no", default="P01")
+    sim_parser.add_argument("--sample-no", default="S01")
+    sim_parser.add_argument("--elements", default="Al,O")
+    sim_parser.add_argument("--target-window", default="SmartLab Studio II - Local Simulator")
+    sim_parser.add_argument("--timeout", type=float, default=180.0)
+    sim_parser.add_argument("--qwen-timeout", type=float, default=300.0)
+    sim_parser.add_argument("--ui-max-steps", type=int, default=20)
     check_parser = sub.add_parser("native-check", help="capture and inspect the live SmartLab window without sending input")
     check_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     check_parser.add_argument("--target-window", default="SmartLab Studio")
@@ -188,6 +205,9 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(demo(args.artifact_dir), ensure_ascii=False, indent=2))
         elif args.command == "local-closed-loop":
             print(json.dumps(run_local_closed_loop(args.artifact_dir, target_window=args.target_window, timeout=args.timeout), ensure_ascii=False, indent=2))
+        elif args.command == "local-smartlab-run":
+            elements = tuple(item.strip() for item in args.elements.split(",") if item.strip())
+            print(json.dumps(run_local_smartlab(args.artifact_dir, endpoint=args.endpoint, model=args.model, run_id=args.run_id, target_window=args.target_window, appointment_no=args.appointment_no, project_no=args.project_no, sample_no=args.sample_no, elements=elements, timeout=args.timeout, qwen_timeout=args.qwen_timeout, ui_max_steps=args.ui_max_steps), ensure_ascii=False, indent=2))
         elif args.command == "native-check":
             print(json.dumps(native_check(args.artifact_dir, args.target_window), ensure_ascii=False, indent=2))
         elif args.command == "native-ui-check":

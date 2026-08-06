@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-import json
 import base64
+import json
 import mimetypes
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .contracts import normalize_contract_payload, validate_contract
 from ..domain.errors import SafetyViolation
+from .contracts import normalize_contract_payload, validate_contract
 
 
 DEFAULT_QWEN_ENDPOINT = "http://118.145.32.160:21280/v1/chat/completions"
@@ -17,15 +17,27 @@ DEFAULT_QWEN_MODEL = "Qwen3.6-27B"
 
 
 class QwenClient:
-    def __init__(self, endpoint: str = DEFAULT_QWEN_ENDPOINT, model: str = DEFAULT_QWEN_MODEL, timeout: float = 300.0, *, max_tokens: int = 1024, temperature: float = 0.7, enable_thinking: bool = False) -> None:
+    def __init__(
+        self,
+        endpoint: str = DEFAULT_QWEN_ENDPOINT,
+        model: str = DEFAULT_QWEN_MODEL,
+        timeout: float = 300.0,
+        *,
+        max_tokens: int = 1024,
+        temperature: float = 0.7,
+        enable_thinking: bool = False,
+    ) -> None:
         self.endpoint, self.model, self.timeout = endpoint, model, timeout
         self.max_tokens, self.temperature, self.enable_thinking = max_tokens, temperature, enable_thinking
 
-    def complete(self, *, prompt: str, image: Path | None = None, schema: dict[str, Any]) -> dict[str, Any]:
+    def complete(self, *, prompt: str, image: Path | None = None, images: list[Path] | None = None, schema: dict[str, Any]) -> dict[str, Any]:
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
-        if image:
-            encoded = base64.b64encode(image.read_bytes()).decode("ascii")
-            mime = mimetypes.guess_type(image.name)[0] or "image/png"
+        image_paths = list(images or [])
+        if image is not None:
+            image_paths.insert(0, image)
+        for image_path in image_paths:
+            encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
+            mime = mimetypes.guess_type(image_path.name)[0] or "image/png"
             content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
         contract_hint = _contract_hint(schema)
         request_prompt = f"{prompt}\n\n{contract_hint}"
@@ -42,7 +54,8 @@ class QwenClient:
                 if attempt == 0:
                     request_prompt = (
                         f"{prompt}\n\n{contract_hint}\n"
-                        f"上一条输出不符合契约（{exc}）。请重新输出完整 JSON；不要解释、不要 Markdown、不要省略字段。"
+                        f"The previous output violated the contract ({exc}). Retry with a complete JSON object only; "
+                        "do not add explanation, Markdown, or omitted fields."
                     )
         raise SafetyViolation(
             f"Qwen response failed contract after retry: {last_error}; {_response_summary(payload)}"
@@ -59,7 +72,12 @@ class QwenClient:
             "chat_template_kwargs": {"enable_thinking": self.enable_thinking},
             "response_format": {"type": "json_object"},
         }
-        request = urllib.request.Request(self.endpoint, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
+        request = urllib.request.Request(
+            self.endpoint,
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 return json.loads(response.read().decode())
@@ -71,6 +89,41 @@ class QwenClient:
             ) from exc
 
 
+class StaticQwenClient:
+    def __init__(self, responses: list[dict[str, Any]]) -> None:
+        self.responses = list(responses)
+
+    def complete(self, *, prompt: str, image: Path | None = None, images: list[Path] | None = None, schema: dict[str, Any]) -> dict[str, Any]:
+        if not self.responses:
+            raise RuntimeError("no static Qwen response left")
+        response = normalize_contract_payload(self.responses.pop(0), schema)
+        validate_contract(response, schema)
+        return response
+
+
+class RecordingQwenClient:
+    """Record real structured Qwen calls while preserving the client seam."""
+
+    def __init__(self, client, trace_path: Path) -> None:
+        self.client = client
+        self.trace_path = trace_path
+        self.calls: list[dict[str, Any]] = []
+        self.trace_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def complete(self, *, prompt: str, image: Path | None = None, images: list[Path] | None = None, schema: dict[str, Any]) -> dict[str, Any]:
+        result = self.client.complete(prompt=prompt, image=image, images=images, schema=schema)
+        self.calls.append({
+            "index": len(self.calls) + 1,
+            "prompt": prompt,
+            "image": str(image) if image is not None else None,
+            "images": [str(path) for path in (images or [])],
+            "schema_required": list(schema.get("required", [])),
+            "response": result,
+        })
+        self.trace_path.write_text(json.dumps(self.calls, ensure_ascii=False, indent=2), encoding="utf-8")
+        return result
+
+
 def _contract_hint(schema: dict[str, Any]) -> str:
     required = schema.get("required", [])
     properties = schema.get("properties", {})
@@ -79,8 +132,9 @@ def _contract_hint(schema: dict[str, Any]) -> str:
         rule = properties.get(name, {})
         kind = rule.get("type", "any") if isinstance(rule, dict) else "any"
         field_descriptions.append(f"{name}({kind})")
-    fields = ", ".join(field_descriptions) or "无必填字段"
-    return f"只输出一个 JSON 对象，必须包含以下字段：{fields}。不要输出 Markdown、解释或额外文本。"
+    fields = ", ".join(field_descriptions) or "no required fields"
+    point_hint = " For click actions, point must be exactly {space: frame_norm, x: 0..1, y: 0..1}." if "point" in properties else ""
+    return f"Return exactly one JSON object containing these required fields: {fields}. Do not output Markdown or extra text.{point_hint}"
 
 
 def _decode_payload(raw: Any) -> dict[str, Any]:
@@ -107,16 +161,3 @@ def _response_summary(payload: Any) -> str:
         action = f", action={payload['action']!r}" if "action" in payload else ""
         return f"response_keys={sorted(payload.keys())}{action}"
     return f"response_type={type(payload).__name__}"
-
-
-class StaticQwenClient:
-    def __init__(self, responses: list[dict[str, Any]]) -> None:
-        self.responses = list(responses)
-
-    def complete(self, *, prompt: str, image: Path | None = None, schema: dict[str, Any]) -> dict[str, Any]:
-        if not self.responses:
-            raise RuntimeError("no static Qwen response left")
-        response = self.responses.pop(0)
-        response = normalize_contract_payload(response, schema)
-        validate_contract(response, schema)
-        return response

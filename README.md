@@ -1,5 +1,35 @@
 # smartlab-xrd-agent
 
+## 本机真实 Qwen + SmartLab UI 闭环
+
+除了单按钮 smoke test，本项目现在提供完整的本机 SmartLab UI 仿真器。它启动一个可见的 SmartLab Studio II 窗口，使用真实的 Windows `RuntimeV2`、`SendInput`、截图、RapidOCR/UIA 和 Qwen3.6，执行：
+
+```text
+粗扫配置 → 粗扫运行 → 输出文件 → Xtalyst survey → 精扫方案 Qwen 审核
+→ 精扫配置 → 精扫运行 → 输出文件 → Xtalyst analysis → 分析 Qwen 审核
+```
+
+运行命令：
+
+```powershell
+python -m smartlab_xrd.cli local-smartlab-run `
+  --artifact-dir .artifacts-local-smartlab `
+  --run-id local_S01_001 `
+  --appointment-no A01 `
+  --project-no P01 `
+  --sample-no S01 `
+  --elements Al,O
+```
+
+默认使用用户配置的 `Qwen3.6-27B` endpoint，也可以传入 `--endpoint` 和 `--model`。仿真器不连接真实仪器；Xtalyst HTTP 被替换为本地协议仿真，但仍经过生产版 `XtalystAdapter`。输出包括：
+
+- `local_smartlab/result.json`：完整状态历史和分析结果；
+- `qwen/calls.json`：每次真实 Qwen 请求的 prompt、图片、contract 和结构化响应；
+- `xtalyst/calls.json`：本地 Xtalyst API 调用轨迹；
+- `pipeline/*.json`、`frames/*.png` 和粗扫/精扫产物。
+
+该命令用于验证 LLM 和状态机，不会驱动 SmartLab 硬件。实际接入仪器仍需先执行 `native-check` / `native-ui-check`，再进行人工确认和低风险短扫描。
+
 独立的新版本 SmartLab XRD agent。项目围绕明确的 seam 组织：Qwen 只观察和提议，GUI Runtime v2 只负责窗口锚定输入，Safety Kernel 负责确定性审批，Orchestrator 只管理状态和结果。
 
 当前版本提供：

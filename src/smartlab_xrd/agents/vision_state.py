@@ -11,4 +11,12 @@ class VisionStateAgent:
         self.qwen = qwen
 
     def observe(self, observation) -> dict[str, Any]:
-        return self.qwen.complete(prompt="识别 SmartLab 当前界面，只输出结构化 UI 状态。", image=Path(observation.image), schema=UI_STATE_SCHEMA)
+        return self.qwen.complete(
+            prompt=(
+                "Inspect the current SmartLab UI screenshot. Return only structured UI state. "
+                "Identify the current screen, visible controls and values, any blocking modal, "
+                "and your confidence. Do not propose an action."
+            ),
+            image=Path(observation.image),
+            schema=UI_STATE_SCHEMA,
+        )

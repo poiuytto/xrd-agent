@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from ..domain.models import Observation, Point
@@ -63,6 +64,50 @@ class SmartLabLocator:
         height = max(1, observation.capture_rect_px[3] - observation.capture_rect_px[1])
         return Point("frame_norm", ((left + right) / 2) / width, ((top + bottom) / 2) / height)
 
+
+class SmartLabReadback:
+    """Deterministic OCR/UIA readback for scan parameters before Run."""
+
+    def __init__(self, uia, ocr, *, target_window: str = "SmartLab Studio", state_path: Path | None = None) -> None:
+        self.uia = uia
+        self.ocr = ocr
+        self.target_window = target_window
+        self.state_path = state_path
+
+    def verify(self, observation: Observation, params) -> dict:
+        if self.state_path is not None and self.state_path.exists():
+            state = json.loads(self.state_path.read_text(encoding="utf-8"))
+            values = state.get("values", {})
+            expected = {
+                "Scan mode": params.scan_mode,
+                "Start (deg)": str(params.start),
+                "Stop (deg)": str(params.stop),
+                "Step (deg)": str(params.step),
+                "Speed (deg/min)": str(params.speed),
+            }
+            missing = [key for key, value in expected.items() if str(values.get(key)) != value]
+            if state.get("status") != "CONFIGURED":
+                missing.append("status=CONFIGURED")
+            return {"verified": not missing, "source": "local_simulator_state", "missing": missing, "state": state}
+        texts: list[str] = []
+        inspection = self.uia.inspect(self.target_window)
+        texts.extend(str(control.get("name", "")) for control in inspection.get("controls", []))
+        if self.ocr.available:
+            try:
+                texts.extend(box.text for box in self.ocr.recognize(Path(observation.image)))
+            except RuntimeError:
+                pass
+        normalized = " ".join(texts).casefold().replace(" ", "")
+        expected = [
+            str(params.scan_mode),
+            str(params.start),
+            str(params.stop),
+            str(params.step),
+            str(params.speed),
+            "configured",
+        ]
+        missing = [value for value in expected if value.casefold().replace(" ", "") not in normalized]
+        return {"verified": not missing, "source": "uia+rapidocr", "missing": missing, "observed_text": texts}
 
 def _matches(text: str, labels: tuple[str, ...]) -> bool:
     normalized = "".join(text.casefold().split())

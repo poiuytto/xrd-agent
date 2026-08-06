@@ -17,12 +17,13 @@ class UIActionLoopResult:
 class UIActionLoop:
     """Execute one Qwen-planned atomic action per observation/verification cycle."""
 
-    def __init__(self, runtime, vision, planner, verifier, locator=None) -> None:
+    def __init__(self, runtime, vision, planner, verifier, locator=None, *, locator_min_confidence: float = 0.8) -> None:
         self.runtime = runtime
         self.vision = vision
         self.planner = planner
         self.verifier = verifier
         self.locator = locator
+        self.locator_min_confidence = locator_min_confidence
 
     def run(self, *, run_id: str, goal: str, max_steps: int = 20, semantic_target: tuple[str, ...] | None = None) -> UIActionLoopResult:
         history: list[dict[str, Any]] = []
@@ -45,7 +46,7 @@ class UIActionLoop:
         before = self.runtime.observe()
         if semantic_target and self.locator is not None:
             located_plan = self.locator.plan_click(before, semantic_target, goal)
-            if located_plan is not None:
+            if located_plan is not None and float(located_plan.get("confidence", 0.0)) >= self.locator_min_confidence:
                 return before, located_plan
         state = self.vision.observe(before)
         return before, self.planner.plan(before, goal, state)

@@ -36,6 +36,7 @@ class NativePipelineRunner:
         xtalyst_timeout: float = 900.0,
         xtalyst_poll_interval: float = 5.0,
         ui_max_steps: int = 30,
+        configuration_readback=None,
     ) -> None:
         self.run_id = run_id
         self.runtime = runtime
@@ -53,6 +54,7 @@ class NativePipelineRunner:
         self.xtalyst_timeout = xtalyst_timeout
         self.xtalyst_poll_interval = xtalyst_poll_interval
         self.ui_max_steps = ui_max_steps
+        self.configuration_readback = configuration_readback
         self._cycle_number: int | None = None
         self._cycle_data: dict[str, Any] = {}
 
@@ -163,8 +165,14 @@ class NativePipelineRunner:
     def _configure(self, cycle: int, phase: str, params: ScanParameters):
         result = self.ui_loop.run(
             run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:configure",
-            goal=(f"配置 SmartLab 的 {phase} 扫描。必须设置 1D(scan)、Start={params.start}、Stop={params.stop}、"
-                   f"Step={params.step}、Speed={params.speed}，保存文件路径为 {params.output_file}；全部字段可见且写回后才完成。"),
+            goal=(
+                f"Configure the SmartLab {phase} scan. If General Measurement is not open, open it first. "
+                "Ensure Manual exchange slit and Detector conditions are enabled, Save measured data is enabled, "
+                "and the scan mode is 1D(scan). The visible fields must show "
+                f"1D_scan, Start={params.start}, Stop={params.stop}, Step={params.step}, "
+                f"Speed={params.speed}. Apply the configuration only after all values are correct. "
+                "The output path is managed by the runner and must not be changed."
+            ),
             max_steps=self.ui_max_steps,
         )
         if result.status != "complete":
@@ -174,20 +182,30 @@ class NativePipelineRunner:
     def _verify(self, cycle: int, phase: str, params: ScanParameters):
         result = self.ui_loop.run(
             run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:verify",
-            goal=(f"只读核验 SmartLab 当前 {phase} 扫描配置，必须逐项确认 1D(scan)、Start={params.start}、"
-                   f"Stop={params.stop}、Step={params.step}、Speed={params.speed} 和保存路径正确；不正确或不确定时不要点击 Run。"),
+            goal=(
+                f"Read-only verify the current SmartLab {phase} scan configuration. Confirm "
+                f"1D_scan, Start={params.start}, Stop={params.stop}, Step={params.step}, "
+                f"Speed={params.speed}, and that the runner-managed output path is unchanged. "
+                "Do not click Run."
+            ),
             max_steps=self.ui_max_steps,
         )
         if result.status != "complete":
             raise SafetyViolation(f"{phase} scan configuration verification did not complete")
+        if self.configuration_readback is not None:
+            readback = self.configuration_readback.verify(self.runtime.observe(), params)
+            if not readback.get("verified", False):
+                raise SafetyViolation(f"{phase} deterministic parameter readback failed: {readback.get('missing', [])}")
+            self._cycle_data[f"{phase}_readback"] = readback
         self._cycle_data[f"{phase}_verified"] = True
-        return {"status": result.status, "steps": result.steps, "verified": True}
+        return {"status": result.status, "steps": result.steps, "verified": True, "readback": self._cycle_data.get(f"{phase}_readback")}
 
     def _run_scan(self, cycle: int, sample: Sample, phase: str, params: ScanParameters):
         if self._cycle_data.get(f"{phase}_verified") is not True:
             raise SafetyViolation(f"{phase} scan cannot run before visual verification")
         before, plan = self.ui_loop.plan_action(
-            f"只定位 SmartLab 当前窗口中与 {phase} 扫描配置对应的 Run 按钮，不要点击其它控件。返回一个 click 动作。",
+            f"Locate only the Run button corresponding to the current SmartLab {phase} scan configuration. "
+            "Do not click any other control. Return exactly one click action.",
             semantic_target=("Run", "运行"),
         )
         target = str(plan.get("target", "")).casefold()
