@@ -58,6 +58,20 @@ def test_adapter_wait_accepts_xtalyst_done_status(tmp_path: Path):
     assert result.verdict == "accepted"
 
 
+def test_adapter_reports_a_nonterminal_survey_without_coarse_id(tmp_path: Path):
+    class MissingSurveyIdTransport:
+        def request(self, method, path, **kwargs):
+            assert (method, path) == ("POST", "/api/coarse_survey")
+            return TransportResponse(200, {"status": "processing", "message": "upload validation pending"})
+
+    coarse = tmp_path / "S01_coarse_001.rasx"
+    coarse.write_text("scan", encoding="utf-8")
+    adapter = XtalystAdapter(MissingSurveyIdTransport(), JobStore(tmp_path / "jobs.json"))
+
+    with pytest.raises(RuntimeError, match="did not return coarse_id.*processing.*upload validation pending"):
+        adapter.survey(coarse, Sample("A", "P", "S", ("Al", "O")))
+
+
 def test_http_transport_uses_web_form_multipart_and_omits_empty_fields(tmp_path: Path):
     scan = tmp_path / "S01_coarse_001.rasx"
     scan.write_text("scan", encoding="utf-8")

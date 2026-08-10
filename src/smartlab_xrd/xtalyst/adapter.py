@@ -27,9 +27,19 @@ class XtalystAdapter:
         )
         payload = response.payload
         status = str(payload.get("status", "ok")).casefold()
-        if status not in {"ok", "complete", "completed", "done"}:
-            payload = self._wait_coarse_survey(str(payload["coarse_id"]))
-        advice = self._advice_from_payload(payload)
+        completed = {"ok", "complete", "completed", "done"}
+        failed = {"failed", "error", "cancelled", "rejected"}
+        coarse_id = str(payload.get("coarse_id") or "")
+        if status in failed:
+            raise RuntimeError(_survey_failure_message(payload, status))
+        if status not in completed:
+            if not coarse_id:
+                raise RuntimeError(
+                    "Xtalyst coarse survey did not return coarse_id for a pending request "
+                    f"(status={status or 'missing'}): {_survey_failure_message(payload, status)}"
+                )
+            payload = self._wait_coarse_survey(coarse_id)
+        advice = self._advice_from_payload(payload, coarse_id=coarse_id)
         self.jobs.put(key, advice.to_dict())
         return advice
 
@@ -106,7 +116,7 @@ class XtalystAdapter:
             time.sleep(self.survey_poll_interval)
 
     @staticmethod
-    def _advice_from_payload(payload: dict[str, Any]) -> ScanAdvice:
+    def _advice_from_payload(payload: dict[str, Any], *, coarse_id: str = "") -> ScanAdvice:
         advisor = payload.get("scan_advisor") or payload.get("scan_advisor_report") or {}
         cli = str(advisor.get("cli") or advisor.get("parsed_cli_flags") or "")
         values: dict[str, Any] = {"scan_mode": "1D_scan", "start": 10.0, "stop": 90.0, "step": 0.02, "speed": 4.0}
@@ -120,7 +130,15 @@ class XtalystAdapter:
                 values[name] = float(recommended[name])
         if recommended.get("step_advisory") is not None and "--step" not in cli:
             values["step"] = float(recommended["step_advisory"])
-        return ScanAdvice(str(payload["coarse_id"]), values["scan_mode"], values["start"], values["stop"], values["step"], values["speed"], raw=payload)
+        return ScanAdvice(
+            str(payload.get("coarse_id") or coarse_id),
+            values["scan_mode"],
+            values["start"],
+            values["stop"],
+            values["step"],
+            values["speed"],
+            raw=payload,
+        )
 
 
 def _number(value: Any) -> float | None:
@@ -128,3 +146,11 @@ def _number(value: Any) -> float | None:
         return float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _survey_failure_message(payload: dict[str, Any], status: str) -> str:
+    message = str(payload.get("message") or payload.get("detail") or payload.get("error") or "").strip()
+    if message:
+        return message
+    keys = ", ".join(sorted(str(key) for key in payload)) or "none"
+    return f"Xtalyst coarse survey returned status={status or 'missing'} with fields: {keys}"
