@@ -231,6 +231,38 @@ def native_resume_analysis(args) -> dict:
     }
 
 
+def native_resubmit_analysis(args) -> dict:
+    """Submit existing scan files to Xtalyst again, after an explicit operator confirmation."""
+    if not args.confirm_resubmit:
+        raise RuntimeError("Refusing to submit a replacement Xtalyst job without --confirm-resubmit")
+    root = args.artifact_dir
+    root.mkdir(parents=True, exist_ok=True)
+    coarse_file = args.coarse_file.resolve()
+    fine_file = args.fine_file.resolve()
+    missing = [str(path) for path in (coarse_file, fine_file) if not path.is_file()]
+    if missing:
+        raise RuntimeError(f"Existing scan file is missing; refusing to resubmit analysis: {', '.join(missing)}")
+    elements = tuple(item.strip() for item in args.elements.split(",") if item.strip())
+    sample = Sample(args.appointment_no, args.project_no, args.sample_no, elements, args.crystal_system or None)
+    transport = HttpTransport(
+        XTALYST_URL,
+        root / "xtalyst",
+        RetryPolicy(attempts=args.xtalyst_attempts, timeout_seconds=args.xtalyst_timeout),
+        trust_env=args.xtalyst_trust_env,
+    )
+    xtalyst = XtalystAdapter(transport, JobStore(root / "xtalyst" / "jobs.json"))
+    result = xtalyst.resubmit_analysis(coarse_file, fine_file, sample)
+    terminal = {"done", "completed", "complete", "success", "succeeded", "failed", "error", "cancelled"}
+    if result.status.casefold() not in terminal:
+        result = xtalyst.wait(result.job_id, timeout=args.job_timeout, poll_interval=args.poll_interval)
+    return {
+        "mode": "resubmit_analysis",
+        "coarse_file": str(coarse_file),
+        "fine_file": str(fine_file),
+        "analysis": result.to_dict(),
+    }
+
+
 def _prepare_native_target(runtime: RuntimeV2, uia: UIAutomationProbe, target_window: str) -> None:
     """Focus and validate the native target before sending a Qwen screenshot."""
     uia.focus(target_window)
@@ -321,6 +353,21 @@ def main(argv: list[str] | None = None) -> int:
     resume_parser.add_argument("--xtalyst-attempts", type=int, default=3)
     resume_parser.add_argument("--xtalyst-timeout", type=float, default=120.0)
     resume_parser.add_argument("--xtalyst-trust-env", action="store_true", help="allow Xtalyst HTTP requests to inherit system proxy settings")
+    resubmit_parser = sub.add_parser("native-resubmit-analysis", help="submit existing scan files to Xtalyst again without controlling SmartLab")
+    resubmit_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
+    resubmit_parser.add_argument("--coarse-file", type=Path, required=True)
+    resubmit_parser.add_argument("--fine-file", type=Path, required=True)
+    resubmit_parser.add_argument("--appointment-no", required=True)
+    resubmit_parser.add_argument("--project-no", required=True)
+    resubmit_parser.add_argument("--sample-no", required=True)
+    resubmit_parser.add_argument("--elements", default="")
+    resubmit_parser.add_argument("--crystal-system", default="")
+    resubmit_parser.add_argument("--confirm-resubmit", action="store_true", help="confirm that a replacement Xtalyst job may be created")
+    resubmit_parser.add_argument("--job-timeout", type=float, default=900.0)
+    resubmit_parser.add_argument("--poll-interval", type=float, default=5.0)
+    resubmit_parser.add_argument("--xtalyst-attempts", type=int, default=3)
+    resubmit_parser.add_argument("--xtalyst-timeout", type=float, default=120.0)
+    resubmit_parser.add_argument("--xtalyst-trust-env", action="store_true", help="allow Xtalyst HTTP requests to inherit system proxy settings")
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -340,6 +387,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(native_run(args), ensure_ascii=False, indent=2))
         elif args.command == "native-resume-analysis":
             print(json.dumps(native_resume_analysis(args), ensure_ascii=False, indent=2))
+        elif args.command == "native-resubmit-analysis":
+            print(json.dumps(native_resubmit_analysis(args), ensure_ascii=False, indent=2))
     except RuntimeError as exc:
         parser.error(str(exc))
     return 0

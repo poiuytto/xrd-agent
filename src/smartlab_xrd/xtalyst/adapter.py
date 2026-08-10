@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,14 @@ class XtalystAdapter:
         previous = self.jobs.load().get(key)
         if previous:
             return AnalysisResult(**previous)
+        return self._submit_analysis(coarse_file, fine_file, sample_prior, key)
+
+    def resubmit_analysis(self, coarse_file: Path, fine_file: Path, sample_prior: Sample) -> AnalysisResult:
+        """Submit a replacement analysis after Xtalyst irrecoverably lost a job."""
+        key = f"analysis-resubmit:{coarse_file.resolve()}:{fine_file.resolve()}:{uuid.uuid4()}"
+        return self._submit_analysis(coarse_file, fine_file, sample_prior, key)
+
+    def _submit_analysis(self, coarse_file: Path, fine_file: Path, sample_prior: Sample, key: str) -> AnalysisResult:
         survey = self.jobs.load().get(f"survey:{coarse_file.resolve()}", {})
         raw_survey = survey.get("raw", {}) if isinstance(survey, dict) else {}
         candidate = raw_survey.get("candidate", {}) if isinstance(raw_survey, dict) else {}

@@ -39,6 +39,29 @@ def test_adapter_persists_survey_and_analysis_ids(tmp_path: Path):
     assert len(transport.calls) == 2
 
 
+def test_adapter_resubmits_a_failed_analysis_with_a_new_idempotency_key(tmp_path: Path):
+    class ResubmitTransport:
+        def __init__(self):
+            self.calls = []
+
+        def request(self, method, path, **kwargs):
+            self.calls.append((method, path, kwargs))
+            return TransportResponse(200, {"job_id": "replacement-job", "status": "submitted"})
+
+    coarse, fine = tmp_path / "S01_coarse.rasx", tmp_path / "S01_fine.rasx"
+    coarse.write_text("coarse", encoding="utf-8")
+    fine.write_text("fine", encoding="utf-8")
+    jobs = JobStore(tmp_path / "jobs.json")
+    jobs.put(f"analysis:{coarse.resolve()}:{fine.resolve()}", {"job_id": "failed-job", "status": "failed"})
+    transport = ResubmitTransport()
+    adapter = XtalystAdapter(transport, jobs)
+
+    result = adapter.resubmit_analysis(coarse, fine, Sample("A", "P", "S", ("Al", "O")))
+
+    assert result.job_id == "replacement-job"
+    assert transport.calls[0][2]["idempotency_key"].startswith("analysis-resubmit:")
+
+
 def test_adapter_uses_api_job_status_endpoint(tmp_path: Path):
     transport = FakeTransport()
     adapter = XtalystAdapter(transport, JobStore(tmp_path / "jobs.json"))

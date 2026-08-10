@@ -1,6 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from smartlab_xrd import cli
 from smartlab_xrd.xtalyst.models import TransportResponse
 
@@ -37,3 +39,10 @@ def test_native_resume_analysis_uses_existing_fine_file_without_uploading(tmp_pa
     assert result["fine_file"] == str(fine.resolve())
     assert result["analysis"]["job_id"] == "job-1"
     assert result["analysis"]["verdict"] == "accepted"
+
+
+def test_native_resubmit_analysis_requires_explicit_confirmation(tmp_path: Path):
+    args = SimpleNamespace(confirm_resubmit=False)
+
+    with pytest.raises(RuntimeError, match="--confirm-resubmit"):
+        cli.native_resubmit_analysis(args)

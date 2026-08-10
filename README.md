@@ -113,6 +113,17 @@ python -m smartlab_xrd.cli native-resume-analysis `
   --job-id 7b28d3be-660d-46ff-ac02-cf3e423ac528
 ```
 
+若 Xtalyst 明确报告 job 因服务端重启而丢失，可在保留粗扫和精扫文件的前提下，显式确认后仅重新提交分析：
+
+```powershell
+python -m smartlab_xrd.cli native-resubmit-analysis `
+  --artifact-dir .\artifacts_1 `
+  --coarse-file .\artifacts_1\outputs\S01\cycle_01\S01_coarse_001.rasx `
+  --fine-file .\artifacts_1\outputs\S01\cycle_01\S01_fine_001.rasx `
+  --appointment-no A01 --project-no P01 --sample-no S01 --elements Al,O `
+  --confirm-resubmit
+```
+
 ## 生产安全边界
 
 生产代码不接受全屏坐标。Planner 只能输出 `frame_norm`，Runtime 在执行前重新核对对应 frame 的窗口矩形、前台状态、遮挡比例和 permit。`Run` 需要同时满足 `verified=True` 与 Safety Kernel 的 `run_scan` 审批；过期 frame、重复但参数不同的 action、遮挡和不确定状态都会拒绝或安全停止。
