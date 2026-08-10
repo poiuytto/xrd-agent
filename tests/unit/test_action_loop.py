@@ -88,12 +88,15 @@ def test_action_loop_uses_semantic_locator_before_qwen(tmp_path: Path):
             }
 
     before, plan = UIActionLoop(runtime, StaticVision(), StaticQwenClient([]), StaticVerifier(), locator=Locator()).plan_action(
-        "start scan", semantic_target=("Run", "运行")
+        "locate scan start control",
+        semantic_target=("Run", "运行"),
+        expected_effect="Hardware Control is visible and Stop is available",
     )
 
     assert before.frame_id == "frame_000001"
     assert plan["target"] == "Run"
     assert plan["point"]["space"] == "frame_norm"
+    assert plan["expected_effect"] == "Hardware Control is visible and Stop is available"
 
 
 def test_action_loop_replans_after_an_unverified_low_risk_ui_action(tmp_path: Path):

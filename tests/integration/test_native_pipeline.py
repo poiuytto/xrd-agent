@@ -13,17 +13,19 @@ from smartlab_xrd.smartlab.workflow import SmartLabWorkflow
 class FakeUiLoop:
     def __init__(self):
         self.goals = []
+        self.plan_effects = []
 
     def run(self, *, run_id, goal, max_steps):
         self.goals.append((run_id, goal))
         return type("Result", (), {"status": "complete", "steps": 1})()
 
-    def plan_action(self, goal, *, semantic_target=None):
+    def plan_action(self, goal, *, semantic_target=None, expected_effect=None):
         from smartlab_xrd.domain.models import Observation
         self.goals.append(("plan", goal))
+        self.plan_effects.append(expected_effect)
         return Observation("frame-run", "frame.png", (0, 0, 100, 100), 1, (0, 0, 100, 100), 96, True, 0.0), {
             "action": "click", "target": "Run", "point": {"space": "frame_norm", "x": 0.5, "y": 0.5},
-            "expected_effect": "scan starts", "confidence": 0.99,
+            "expected_effect": expected_effect or "scan starts", "confidence": 0.99,
         }
 
     def execute_plan(self, *, run_id, before, plan, permit, payload_extra):
@@ -132,3 +134,4 @@ def test_native_pipeline_uses_measurement_table_without_qwen_for_parameter_write
     assert len(table.verified) == 2
     assert [path.name for _, path in output_file.files] == ["S_coarse.rasx", "S_fine.rasx"]
     assert all("visible fields must show" not in goal for _, goal in ui_loop.goals if _ != "plan")
+    assert any("Hardware Control" in effect for effect in ui_loop.plan_effects)

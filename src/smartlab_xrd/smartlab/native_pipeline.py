@@ -251,10 +251,18 @@ class NativePipelineRunner:
             raise SafetyViolation(f"{phase} scan cannot run before visual verification")
         if self.output_file_controller is not None and self._cycle_data.get(f"{phase}_output_verified") is not True:
             raise SafetyViolation(f"{phase} scan cannot run before SmartLab output-file verification")
-        before, plan = self.ui_loop.plan_action(
+        run_goal = (
             f"Locate only the Run button corresponding to the current SmartLab {phase} scan configuration. "
-            "Do not click any other control. Return exactly one click action.",
+            "Do not click any other control. Return exactly one click action."
+        )
+        run_started_effect = (
+            "The SmartLab Hardware Control dialog is visible and presents an enabled Stop control, "
+            "or the General Measurement dialog visibly changes from Run to Stop, confirming the current scan started."
+        )
+        before, plan = self.ui_loop.plan_action(
+            run_goal,
             semantic_target=("Run", "运行"),
+            expected_effect=run_started_effect,
         )
         target = str(plan.get("target", "")).casefold()
         if plan.get("action") != "click" or "point" not in plan or not ("run" in target or "运行" in target):

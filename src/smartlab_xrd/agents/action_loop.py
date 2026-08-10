@@ -71,11 +71,12 @@ class UIActionLoop:
         goal: str,
         *,
         semantic_target: tuple[str, ...] | None = None,
+        expected_effect: str | None = None,
         history: list[dict[str, Any]] | None = None,
     ):
         before = self.runtime.observe()
         if semantic_target and self.locator is not None:
-            located_plan = self.locator.plan_click(before, semantic_target, goal)
+            located_plan = self.locator.plan_click(before, semantic_target, expected_effect or goal)
             if located_plan is not None and float(located_plan.get("confidence", 0.0)) >= self.locator_min_confidence:
                 return before, located_plan
         state = dict(self.vision.observe(before))
