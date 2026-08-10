@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import tempfile
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
@@ -84,6 +85,8 @@ class SmartLabOutputFile:
         if not verified:
             verified, readback = self._verify_visible_path(current, output_file)
         if not verified:
+            verified, readback = self._verify_uia_field_crop(current, output_file)
+        if not verified:
             raise SafetyViolation(
                 f"SmartLab File name readback did not contain {output_file.name!r}; refusing Run. "
                 f"Observed: {readback!r}"
@@ -137,13 +140,16 @@ class SmartLabOutputFile:
         return match is not None, match
 
     def _recognize(self, observation):
+        return self._recognize_path(Path(observation.image), min_confidence=0.5)
+
+    def _recognize_path(self, image: Path, *, min_confidence: float):
         try:
             # A label is only an anchor.  Permit a slightly weaker label only
             # when the same row contains a high-confidence existing .rasx path.
             try:
-                return self.ocr.recognize(Path(observation.image), min_confidence=0.5)
+                return self.ocr.recognize(image, min_confidence=min_confidence)
             except TypeError:  # Small test doubles and third-party adapters.
-                return self.ocr.recognize(Path(observation.image))
+                return self.ocr.recognize(image)
         except RuntimeError as exc:
             raise SafetyViolation("RapidOCR is unavailable; cannot safely set SmartLab File name") from exc
 
@@ -165,6 +171,26 @@ class SmartLabOutputFile:
             if expected_name in text.casefold() and _is_uia_path_control(control):
                 return True, text
         return False, None
+
+    def _verify_uia_field_crop(self, observation, expected: Path) -> tuple[bool, str | None]:
+        """Read a textless UIA Edit by OCRing only its enlarged screen region."""
+        control = next((item for item in self._uia_controls() if _is_uia_path_control(item)), None)
+        if control is None:
+            return False, None
+        crop = _upscaled_control_crop(
+            Path(observation.image),
+            observation.capture_rect_px,
+            control["rect_px"],
+        )
+        if crop is None:
+            return False, None
+        try:
+            boxes = self._recognize_path(crop, min_confidence=0.85)
+        finally:
+            crop.unlink(missing_ok=True)
+        expected_name = expected.name.casefold()
+        match = next((box.text for box in boxes if expected_name in box.text.casefold()), None)
+        return match is not None, match
 
     def _uia_controls(self) -> list[dict[str, Any]]:
         if self.uia is None:
@@ -227,3 +253,32 @@ def _point_for_rect(capture_rect: tuple[int, int, int, int], rect: tuple[int, in
     if not (0 <= x <= width and 0 <= y <= height):
         return None
     return Point("frame_norm", x / width, y / height)
+
+
+def _upscaled_control_crop(
+    image_path: Path,
+    capture_rect: tuple[int, int, int, int],
+    rect: tuple[int, int, int, int] | list[int],
+) -> Path | None:
+    """Return a temporary 3x crop of a UIA control, in screenshot coordinates."""
+    try:
+        from PIL import Image
+
+        capture_left, capture_top, _, _ = capture_rect
+        left, top, right, bottom = (int(value) for value in rect)
+        padding_x, padding_y = 12, 6
+        with Image.open(image_path) as image:
+            crop_left = max(0, left - capture_left - padding_x)
+            crop_top = max(0, top - capture_top - padding_y)
+            crop_right = min(image.width, right - capture_left + padding_x)
+            crop_bottom = min(image.height, bottom - capture_top + padding_y)
+            if crop_right <= crop_left or crop_bottom <= crop_top:
+                return None
+            crop = image.crop((crop_left, crop_top, crop_right, crop_bottom))
+            enlarged = crop.resize((crop.width * 3, crop.height * 3), Image.Resampling.LANCZOS)
+        with tempfile.NamedTemporaryFile(prefix="smartlab-file-name-", suffix=".png", delete=False) as handle:
+            result = Path(handle.name)
+        enlarged.save(result)
+        return result
+    except (OSError, ValueError):
+        return None

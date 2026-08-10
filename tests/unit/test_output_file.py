@@ -7,14 +7,15 @@ from smartlab_xrd.smartlab.output_file import SmartLabOutputFile
 
 
 class FakeRuntime:
-    def __init__(self):
+    def __init__(self, image="frame.png"):
         self.commands = []
         self.frame = 0
+        self.image = image
 
     def observe(self, target=None):
         return Observation(
             f"frame-{self.frame + 1}",
-            "frame.png",
+            self.image,
             (0, 0, 1000, 800),
             1,
             (0, 0, 1000, 800),
@@ -128,3 +129,26 @@ def test_output_file_rejects_a_weak_ocr_path_even_with_a_plausible_label():
     else:
         raise AssertionError("expected weak OCR path to be rejected")
     assert runtime.commands == []
+
+
+def test_output_file_uses_an_upscaled_uia_field_crop_for_readback(tmp_path: Path):
+    from PIL import Image
+
+    image = tmp_path / "frame.png"
+    Image.new("RGB", (1000, 800), "white").save(image)
+    runtime = FakeRuntime(str(image))
+    target = Path(r"D:\output\S01_coarse.rasx")
+    uia = FakeUIA([
+        UIAElement("", "Edit", "fileName", (450, 710, 950, 740), True, 0.99).to_dict(),
+    ])
+    full_frame = [
+        OCRBox("File name:", (380, 724, 443, 744), 0.99),
+        OCRBox(r"D:\corrupted\path", (459, 722, 851, 744), 0.51),
+    ]
+    crop = [OCRBox(str(target), (10, 10, 800, 80), 0.99)]
+    output = SmartLabOutputFile(runtime, FakeOCR([full_frame, crop]), uia=uia)
+
+    result = output.write(run_id="run-1", output_file=target)
+
+    assert result["verified"] is True
+    assert result["readback"] == str(target)

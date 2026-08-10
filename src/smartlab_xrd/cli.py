@@ -37,6 +37,8 @@ from .xtalyst.adapter import XtalystAdapter
 from .xtalyst.jobs import JobStore
 from .xtalyst.transport import HttpTransport, RetryPolicy
 
+XTALYST_URL = "https://app.xtalyst.com"
+
 
 def build_demo_runtime(root: Path) -> RuntimeV2:
     windows = StaticWindowProvider(WindowSnapshot(18613510, (352, 86, 1904, 1001)))
@@ -176,7 +178,7 @@ def native_run(args) -> dict:
     )
     safety = SafetyKernel(max_cycles=args.max_cycles)
     transport = HttpTransport(
-        args.xtalyst_url,
+        XTALYST_URL,
         root / "xtalyst",
         RetryPolicy(attempts=args.xtalyst_attempts, timeout_seconds=args.xtalyst_timeout),
         trust_env=args.xtalyst_trust_env,
@@ -267,7 +269,6 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--target-window", default="SmartLab Studio")
     run_parser.add_argument("--endpoint", default=DEFAULT_QWEN_ENDPOINT)
     run_parser.add_argument("--model", default=DEFAULT_QWEN_MODEL)
-    run_parser.add_argument("--xtalyst-url", default="https://app.xtalyst.com")
     run_parser.add_argument("--run-id", required=True)
     run_parser.add_argument("--appointment-no", required=True)
     run_parser.add_argument("--project-no", required=True)

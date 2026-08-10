@@ -99,11 +99,10 @@ python -m smartlab_xrd.cli native-run `
   --project-no P01 `
   --sample-no S01 `
   --elements Al,O `
-  --xtalyst-url https://app.xtalyst.com `
   --artifact-dir .\artifacts
 ```
 
-该命令会逐状态执行粗扫、等待文件、Xtalyst survey、精扫、分析轮询和 Qwen review；输出位于 `artifacts/outputs/<sample>/cycle_NN/`。首次上机必须先用 `native-check`，并将 `--xtalyst-url` 替换为实际服务地址。
+该命令会逐状态执行粗扫、等待文件、Xtalyst survey、精扫、分析轮询和 Qwen review；输出位于 `artifacts/outputs/<sample>/cycle_NN/`。Xtalyst 服务地址固定为 `https://app.xtalyst.com`；首次上机必须先用 `native-check`。
 
 ## 生产安全边界
 
