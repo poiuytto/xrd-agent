@@ -8,6 +8,7 @@ from typing import Any
 from ..domain.models import AnalysisResult, Sample, ScanAdvice
 from .jobs import JobStore
 from .models import JobResult
+from .transport import TransientXtalystError
 
 
 class XtalystAdapter:
@@ -78,10 +79,22 @@ class XtalystAdapter:
         deadline = time.monotonic() + timeout
         terminal = {"done", "completed", "complete", "success", "succeeded", "failed", "error", "cancelled"}
         while True:
-            job = self.resume(job_id)
+            try:
+                job = self.resume(job_id)
+            except TransientXtalystError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(poll_interval)
+                continue
             status = job.status.casefold()
             if status in terminal:
-                result_response = self.transport.request("GET", f"/api/jobs/{job_id}/result", idempotency_key=f"result:{job_id}")
+                try:
+                    result_response = self.transport.request("GET", f"/api/jobs/{job_id}/result", idempotency_key=f"result:{job_id}")
+                except TransientXtalystError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(poll_interval)
+                    continue
                 return self._analysis_from_payload(job_id, job.status, result_response.payload)
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Xtalyst job timed out: {job_id}")

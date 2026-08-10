@@ -209,6 +209,28 @@ def native_run(args) -> dict:
     return orchestrator.run_sample(args.run_id, sample, runner)
 
 
+def native_resume_analysis(args) -> dict:
+    """Resume a submitted Xtalyst job without issuing any SmartLab action."""
+    root = args.artifact_dir
+    root.mkdir(parents=True, exist_ok=True)
+    fine_file = args.fine_file.resolve()
+    if not fine_file.is_file():
+        raise RuntimeError(f"Fine scan file does not exist; refusing to resume analysis: {fine_file}")
+    transport = HttpTransport(
+        XTALYST_URL,
+        root / "xtalyst",
+        RetryPolicy(attempts=args.xtalyst_attempts, timeout_seconds=args.xtalyst_timeout),
+        trust_env=args.xtalyst_trust_env,
+    )
+    xtalyst = XtalystAdapter(transport, JobStore(root / "xtalyst" / "jobs.json"))
+    result = xtalyst.wait(args.job_id, timeout=args.job_timeout, poll_interval=args.poll_interval)
+    return {
+        "mode": "resume_analysis",
+        "fine_file": str(fine_file),
+        "analysis": result.to_dict(),
+    }
+
+
 def _prepare_native_target(runtime: RuntimeV2, uia: UIAutomationProbe, target_window: str) -> None:
     """Focus and validate the native target before sending a Qwen screenshot."""
     uia.focus(target_window)
@@ -290,6 +312,15 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--ui-max-steps", type=int, default=30)
     run_parser.add_argument("--progress", choices=("text", "jsonl", "none"), default="text")
     run_parser.add_argument("--ui-settle-delay", type=float, default=0.8)
+    resume_parser = sub.add_parser("native-resume-analysis", help="resume an existing Xtalyst analysis job without controlling SmartLab")
+    resume_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
+    resume_parser.add_argument("--fine-file", type=Path, required=True)
+    resume_parser.add_argument("--job-id", required=True)
+    resume_parser.add_argument("--job-timeout", type=float, default=900.0)
+    resume_parser.add_argument("--poll-interval", type=float, default=5.0)
+    resume_parser.add_argument("--xtalyst-attempts", type=int, default=3)
+    resume_parser.add_argument("--xtalyst-timeout", type=float, default=120.0)
+    resume_parser.add_argument("--xtalyst-trust-env", action="store_true", help="allow Xtalyst HTTP requests to inherit system proxy settings")
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":
@@ -307,6 +338,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(native_goal(args.artifact_dir, args.target_window, args.endpoint, args.model, args.goal, args.max_steps, args.progress, args.ui_settle_delay), ensure_ascii=False, indent=2))
         elif args.command == "native-run":
             print(json.dumps(native_run(args), ensure_ascii=False, indent=2))
+        elif args.command == "native-resume-analysis":
+            print(json.dumps(native_resume_analysis(args), ensure_ascii=False, indent=2))
     except RuntimeError as exc:
         parser.error(str(exc))
     return 0

@@ -16,6 +16,13 @@ from .models import TransportResponse
 _TRANSIENT_STATUSES = {502, 503, 504, 520, 522, 524, 530}
 
 
+class TransientXtalystError(RuntimeError):
+    """An exhausted retry budget for a retryable Xtalyst transport failure."""
+
+    def __init__(self, method: str, path: str, detail: str) -> None:
+        super().__init__(f"Xtalyst {method} {path} temporarily failed: {detail}")
+
+
 @dataclass(frozen=True)
 class RetryPolicy:
     attempts: int = 3
@@ -81,6 +88,8 @@ class HttpTransport:
                 if status in _TRANSIENT_STATUSES and attempt < self.retry.attempts:
                     time.sleep(self.retry.backoff_seconds * attempt)
                     continue
+                if status in _TRANSIENT_STATUSES:
+                    raise TransientXtalystError(method, path, last_error)
                 raise RuntimeError(f"Xtalyst {method} {path} failed: {last_error}")
 
             try:

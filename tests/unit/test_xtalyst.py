@@ -6,7 +6,7 @@ from smartlab_xrd.domain.models import Sample
 from smartlab_xrd.xtalyst.adapter import XtalystAdapter
 from smartlab_xrd.xtalyst.jobs import JobStore
 from smartlab_xrd.xtalyst.models import TransportResponse
-from smartlab_xrd.xtalyst.transport import HttpTransport, RetryPolicy
+from smartlab_xrd.xtalyst.transport import HttpTransport, RetryPolicy, TransientXtalystError
 
 
 class FakeTransport:
@@ -55,6 +55,47 @@ def test_adapter_wait_accepts_xtalyst_done_status(tmp_path: Path):
     result = adapter.wait("j1", timeout=1, poll_interval=0)
 
     assert result.status == "done"
+    assert result.verdict == "accepted"
+
+
+def test_adapter_wait_retries_a_transient_gateway_error_until_the_job_completes(tmp_path: Path):
+    class GatewayThenCompleteTransport:
+        def __init__(self):
+            self.calls = 0
+
+        def request(self, method, path, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise TransientXtalystError("GET", path, "HTTP 502 Bad Gateway")
+            if path == "/api/jobs/j1":
+                return TransportResponse(200, {"job_id": "j1", "status": "completed"})
+            assert path == "/api/jobs/j1/result"
+            return TransportResponse(200, {"job_id": "j1", "status": "completed", "pipeline_output": {"overall_verdict": "accepted"}})
+
+    adapter = XtalystAdapter(GatewayThenCompleteTransport(), JobStore(tmp_path / "jobs.json"))
+
+    result = adapter.wait("j1", timeout=1, poll_interval=0)
+
+    assert result.status == "completed"
+
+
+def test_adapter_wait_retries_a_transient_gateway_error_fetching_the_result(tmp_path: Path):
+    class CompleteThenGatewayTransport:
+        def __init__(self):
+            self.result_attempts = 0
+
+        def request(self, method, path, **kwargs):
+            if path == "/api/jobs/j1":
+                return TransportResponse(200, {"job_id": "j1", "status": "completed"})
+            self.result_attempts += 1
+            if self.result_attempts == 1:
+                raise TransientXtalystError("GET", path, "HTTP 502 Bad Gateway")
+            return TransportResponse(200, {"job_id": "j1", "status": "completed", "pipeline_output": {"overall_verdict": "accepted"}})
+
+    adapter = XtalystAdapter(CompleteThenGatewayTransport(), JobStore(tmp_path / "jobs.json"))
+
+    result = adapter.wait("j1", timeout=1, poll_interval=0)
+
     assert result.verdict == "accepted"
 
 

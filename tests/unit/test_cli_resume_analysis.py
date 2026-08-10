@@ -1,0 +1,39 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+from smartlab_xrd import cli
+from smartlab_xrd.xtalyst.models import TransportResponse
+
+
+def test_native_resume_analysis_uses_existing_fine_file_without_uploading(tmp_path: Path, monkeypatch):
+    fine = tmp_path / "S01_fine_001.rasx"
+    fine.write_text("fine scan", encoding="utf-8")
+
+    class FakeTransport:
+        def __init__(self, *args, **kwargs):
+            self.calls = []
+
+        def request(self, method, path, **kwargs):
+            self.calls.append((method, path))
+            if path == "/api/jobs/job-1":
+                return TransportResponse(200, {"job_id": "job-1", "status": "completed"})
+            assert path == "/api/jobs/job-1/result"
+            return TransportResponse(200, {"job_id": "job-1", "status": "completed", "pipeline_output": {"overall_verdict": "accepted"}})
+
+    monkeypatch.setattr(cli, "HttpTransport", FakeTransport)
+    args = SimpleNamespace(
+        artifact_dir=tmp_path / "artifacts",
+        fine_file=fine,
+        job_id="job-1",
+        xtalyst_attempts=1,
+        xtalyst_timeout=10.0,
+        xtalyst_trust_env=False,
+        job_timeout=1.0,
+        poll_interval=0.0,
+    )
+
+    result = cli.native_resume_analysis(args)
+
+    assert result["fine_file"] == str(fine.resolve())
+    assert result["analysis"]["job_id"] == "job-1"
+    assert result["analysis"]["verdict"] == "accepted"

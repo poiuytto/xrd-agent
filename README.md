@@ -104,6 +104,15 @@ python -m smartlab_xrd.cli native-run `
 
 该命令会逐状态执行粗扫、等待文件、Xtalyst survey、精扫、分析轮询和 Qwen review；输出位于 `artifacts/outputs/<sample>/cycle_NN/`。Xtalyst 服务地址固定为 `https://app.xtalyst.com`；首次上机必须先用 `native-check`。
 
+如果精扫和 Xtalyst job 已提交，但仅轮询阶段遇到临时网关错误，可不再操作 SmartLab，使用已有精扫文件恢复查询：
+
+```powershell
+python -m smartlab_xrd.cli native-resume-analysis `
+  --artifact-dir .\artifacts_1 `
+  --fine-file .\artifacts_1\outputs\S01\cycle_01\S01_fine_001.rasx `
+  --job-id 7b28d3be-660d-46ff-ac02-cf3e423ac528
+```
+
 ## 生产安全边界
 
 生产代码不接受全屏坐标。Planner 只能输出 `frame_norm`，Runtime 在执行前重新核对对应 frame 的窗口矩形、前台状态、遮挡比例和 permit。`Run` 需要同时满足 `verified=True` 与 Safety Kernel 的 `run_scan` 审批；过期 frame、重复但参数不同的 action、遮挡和不确定状态都会拒绝或安全停止。
