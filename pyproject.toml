@@ -7,7 +7,7 @@ name = "smartlab-xrd-agent"
 version = "0.1.0"
 description = "Safety-first, window-anchored SmartLab XRD orchestration agent"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["requests>=2.31"]
 
 [project.optional-dependencies]
 windows = ["Pillow>=10", "pywinauto>=0.6.8", "rapidocr>=3.0", "onnxruntime>=1.17"]

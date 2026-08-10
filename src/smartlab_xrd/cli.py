@@ -170,11 +170,17 @@ def native_run(args) -> dict:
     output_file = SmartLabOutputFile(
         runtime,
         ocr,
+        uia=uia,
         target_window=args.target_window,
         on_action=record_action,
     )
     safety = SafetyKernel(max_cycles=args.max_cycles)
-    transport = HttpTransport(args.xtalyst_url, root / "xtalyst", RetryPolicy(attempts=args.xtalyst_attempts, timeout_seconds=args.xtalyst_timeout))
+    transport = HttpTransport(
+        args.xtalyst_url,
+        root / "xtalyst",
+        RetryPolicy(attempts=args.xtalyst_attempts, timeout_seconds=args.xtalyst_timeout),
+        trust_env=args.xtalyst_trust_env,
+    )
     xtalyst = XtalystAdapter(transport, JobStore(root / "xtalyst" / "jobs.json"))
     runner = NativePipelineRunner(
         run_id=args.run_id,
@@ -278,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--xtalyst-poll-interval", type=float, default=5.0)
     run_parser.add_argument("--xtalyst-attempts", type=int, default=3)
     run_parser.add_argument("--xtalyst-timeout", type=float, default=120.0)
+    run_parser.add_argument("--xtalyst-trust-env", action="store_true", help="allow Xtalyst HTTP requests to inherit system proxy settings")
     run_parser.add_argument("--qwen-timeout", type=float, default=60.0)
     run_parser.add_argument("--ui-max-steps", type=int, default=30)
     run_parser.add_argument("--progress", choices=("text", "jsonl", "none"), default="text")

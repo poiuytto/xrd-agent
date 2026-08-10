@@ -1,9 +1,12 @@
 from pathlib import Path
 
+import pytest
+
 from smartlab_xrd.domain.models import Sample
 from smartlab_xrd.xtalyst.adapter import XtalystAdapter
 from smartlab_xrd.xtalyst.jobs import JobStore
 from smartlab_xrd.xtalyst.models import TransportResponse
+from smartlab_xrd.xtalyst.transport import HttpTransport, RetryPolicy
 
 
 class FakeTransport:
@@ -53,3 +56,61 @@ def test_adapter_wait_accepts_xtalyst_done_status(tmp_path: Path):
 
     assert result.status == "done"
     assert result.verdict == "accepted"
+
+
+def test_http_transport_uses_web_form_multipart_and_omits_empty_fields(tmp_path: Path):
+    scan = tmp_path / "S01_coarse_001.rasx"
+    scan.write_text("scan", encoding="utf-8")
+    calls = []
+
+    class Response:
+        status_code = 200
+        text = '{"status":"ok"}'
+
+        def json(self):
+            return {"status": "ok"}
+
+    class Session:
+        trust_env = True
+
+        def post(self, url, *, data, files, headers, timeout):
+            calls.append({"url": url, "data": data, "files": files, "headers": headers, "timeout": timeout})
+            return Response()
+
+    transport = HttpTransport("https://app.xtalyst.com", tmp_path / "traces", RetryPolicy(attempts=1), session=Session())
+    response = transport.request(
+        "POST", "/api/coarse_survey", payload={"elemental_prior": "Al,O", "target_crystal_system": ""},
+        files={"intensity_csv": scan}, idempotency_key="survey:key",
+    )
+
+    assert response.payload == {"status": "ok"}
+    assert calls[0]["url"] == "https://app.xtalyst.com/api/coarse_survey"
+    assert calls[0]["data"] == {"elemental_prior": "Al,O"}
+    assert calls[0]["files"]["intensity_csv"][0] == "S01_coarse_001.rasx"
+    assert calls[0]["headers"]["Idempotency-Key"] == "survey:key"
+    assert transport.session.trust_env is False
+
+
+def test_http_transport_reports_the_http_status_without_retrying_forbidden(tmp_path: Path):
+    class Response:
+        status_code = 403
+        reason = "Forbidden"
+        text = "access denied"
+
+        def json(self):
+            raise ValueError("not json")
+
+    class Session:
+        trust_env = True
+        calls = 0
+
+        def post(self, *args, **kwargs):
+            self.calls += 1
+            return Response()
+
+    session = Session()
+    transport = HttpTransport("https://app.xtalyst.com", tmp_path / "traces", RetryPolicy(attempts=3), session=session)
+
+    with pytest.raises(RuntimeError, match="HTTP 403 Forbidden.*access denied"):
+        transport.request("POST", "/api/coarse_survey")
+    assert session.calls == 1

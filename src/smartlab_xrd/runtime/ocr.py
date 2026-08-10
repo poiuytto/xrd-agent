@@ -35,7 +35,7 @@ class RapidOCREngine:
             return False
         return self.engine is not None
 
-    def recognize(self, image: Path) -> list[OCRBox]:
+    def recognize(self, image: Path, *, min_confidence: float | None = None) -> list[OCRBox]:
         self._load()
         if self.engine is None:
             return []
@@ -45,6 +45,7 @@ class RapidOCREngine:
         except Exception as exc:
             self.error = f"RapidOCR inference failed: {exc}"
             return []
+        threshold = self.min_confidence if min_confidence is None else min_confidence
         output: list[OCRBox] = []
         for box, text, score in zip(boxes, texts, scores):
             try:
@@ -53,7 +54,7 @@ class RapidOCREngine:
                 label = str(text).strip()
             except (TypeError, ValueError):
                 continue
-            if label and confidence >= self.min_confidence and bbox[2] > bbox[0] and bbox[3] > bbox[1]:
+            if label and confidence >= threshold and bbox[2] > bbox[0] and bbox[3] > bbox[1]:
                 output.append(OCRBox(label, bbox, confidence))
         return output
 
