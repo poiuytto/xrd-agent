@@ -16,6 +16,14 @@ _FIELD_LABELS = {
     "step": ("Step", "Step, °", "Step °"),
     "speed": ("Speed", "Speed, °/min", "Speed °/min"),
 }
+# Measured from the visible General Measurement dialog in a maximized
+# SmartLab Studio window. The coordinates are normalized to the captured
+# frame, so they remain valid across DPI and display resolutions. This covers
+# the table headers and the editable first row, not the unrelated toolbar.
+_MEASUREMENT_TABLE_REGION = (0.18, 0.32, 0.51, 0.645)
+# The Scan mode dropdown is read separately during configuration verification;
+# it is intentionally outside the dense table region above.
+_SCAN_MODE_REGION = (0.62, 0.19, 0.81, 0.26)
 
 
 @dataclass(frozen=True)
@@ -79,10 +87,7 @@ class SmartLabMeasurementTable:
             if point is not None:
                 return MeasurementField(name, point, "uia", control.to_dict())
 
-        try:
-            boxes = self.ocr.recognize(Path(observation.image))
-        except RuntimeError:
-            boxes = []
+        boxes = self._recognize_table(observation)
         field_box = self._ocr_value_box(boxes, name)
         if field_box is not None:
             point = self._ocr_center_to_point(field_box.bbox_px, observation)
@@ -100,10 +105,8 @@ class SmartLabMeasurementTable:
         UIA was used to locate editable cells.
         """
         observation = self.runtime.observe(self.target_window)
-        try:
-            boxes = self.ocr.recognize(Path(observation.image))
-        except RuntimeError:
-            boxes = []
+        boxes = self._recognize_table(observation)
+        scan_mode_boxes = self._recognize_region(observation, _SCAN_MODE_REGION)
         expected = {
             "start": params.start,
             "stop": params.stop,
@@ -134,7 +137,7 @@ class SmartLabMeasurementTable:
                 missing.append(name)
         if params.scan_mode != "1D_scan":
             missing.append("scan_mode")
-        elif not any(_normal_text(box.text) in {"1dscan", "1dscanmode"} for box in boxes):
+        elif not any(_normal_text(box.text) in {"1dscan", "1dscanmode"} for box in scan_mode_boxes):
             missing.append("scan_mode=1D(scan)")
         else:
             sources["scan_mode"] = "rapidocr"
@@ -145,6 +148,19 @@ class SmartLabMeasurementTable:
             "missing": missing,
             "observation": observation.to_dict(),
         }
+
+    def _recognize_table(self, observation: Observation):
+        return self._recognize_region(observation, _MEASUREMENT_TABLE_REGION)
+
+    def _recognize_region(self, observation: Observation, region_norm: tuple[float, float, float, float]):
+        image = Path(observation.image)
+        try:
+            recognize_region = getattr(self.ocr, "recognize_region", None)
+            if callable(recognize_region):
+                return recognize_region(image, region_norm, scale=3)
+            return self.ocr.recognize(image)
+        except RuntimeError:
+            return []
 
     def _replace_field(self, run_id: str, before: Observation, field: MeasurementField, value: str) -> list[dict[str, Any]]:
         actions: list[dict[str, Any]] = []
@@ -213,7 +229,14 @@ class SmartLabMeasurementTable:
         ]
         if not candidates:
             return None
-        return min(candidates, key=lambda box: (_center_y(box.bbox_px) - header_bottom, abs(_center_x(box.bbox_px) - header_x)))
+        # Keep only the first visible value row before comparing columns. A
+        # tiny OCR box-height difference must not make Stop select the Step
+        # value, while an exact horizontal match in a later row must not make
+        # Start select its default value from row 3 or below.
+        row_offsets = {id(box): _center_y(box.bbox_px) - header_bottom for box in candidates}
+        first_row_limit = min(row_offsets.values()) + max(5.0, header.bbox_px[3] - header.bbox_px[1])
+        first_row = [box for box in candidates if row_offsets[id(box)] <= first_row_limit]
+        return min(first_row, key=lambda box: (abs(_center_x(box.bbox_px) - header_x), row_offsets[id(box)]))
 
     def _uia_field(self, name: str):
         control_types = ("Edit", "DataItem", "TableItem", "Custom")

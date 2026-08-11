@@ -44,6 +44,16 @@ class FakeOCR:
         return self.boxes
 
 
+class RegionFakeOCR(FakeOCR):
+    def __init__(self, boxes):
+        super().__init__(boxes)
+        self.regions = []
+
+    def recognize_region(self, image: Path, region_norm, *, scale=1):
+        self.regions.append((image, region_norm, scale))
+        return self.boxes
+
+
 def test_measurement_table_writes_all_scan_parameters_through_uia():
     runtime = FakeRuntime()
     elements = {
@@ -90,6 +100,21 @@ def test_measurement_table_uses_ocr_headers_and_current_values_when_uia_has_no_e
     assert click_points[-1] == {"space": "frame_norm", "x": 0.62, "y": 0.4375}
 
 
+def test_measurement_table_prefers_the_value_aligned_with_the_header_column():
+    boxes = [
+        OCRBox("Stop,", (390, 300, 450, 320), 0.99),
+        OCRBox("60.0000", (400, 341, 440, 360), 0.99),
+        # A slightly higher Step value must not win solely on y distance.
+        OCRBox("0.0100", (500, 340, 540, 359), 0.99),
+    ]
+
+    field = SmartLabMeasurementTable(FakeRuntime(), FakeUIA({}), FakeOCR(boxes), target_window="SmartLab Studio").locate_field(
+        observation(), "stop"
+    )
+
+    assert field.evidence["text"] == "60.0000"
+
+
 def test_measurement_table_accepts_the_smartlab_start_header_ocr_alias_without_matching_standard():
     boxes = [
         OCRBox("Standard", (800, 150, 880, 170), 0.99),
@@ -103,6 +128,43 @@ def test_measurement_table_accepts_the_smartlab_start_header_ocr_alias_without_m
 
     assert field.source == "rapidocr"
     assert field.evidence["text"] == "5.0000"
+
+
+def test_measurement_table_uses_the_dedicated_measurement_table_ocr_region_when_available():
+    boxes = [
+        OCRBox("Start,", (290, 300, 350, 320), 0.99),
+        OCRBox("5.0000", (300, 340, 340, 360), 0.99),
+    ]
+    ocr = RegionFakeOCR(boxes)
+
+    field = SmartLabMeasurementTable(FakeRuntime(), FakeUIA({}), ocr, target_window="SmartLab Studio").locate_field(
+        observation(), "start"
+    )
+
+    assert field.evidence["text"] == "5.0000"
+    assert ocr.regions == [(Path("frame.png"), (0.18, 0.32, 0.51, 0.645), 3)]
+
+
+def test_measurement_table_reads_scan_mode_from_its_dedicated_ocr_region():
+    boxes = [
+        OCRBox("1D(scan)", (100, 200, 180, 220), 0.99),
+        OCRBox("Start,", (290, 300, 350, 320), 0.99),
+        OCRBox("5.0000", (300, 340, 340, 360), 0.99),
+        OCRBox("Stop,", (390, 300, 450, 320), 0.99),
+        OCRBox("120.0000", (400, 340, 450, 360), 0.99),
+        OCRBox("Step,", (490, 300, 550, 320), 0.99),
+        OCRBox("0.0100", (500, 340, 540, 360), 0.99),
+        OCRBox("Speed, /min", (590, 300, 670, 320), 0.99),
+        OCRBox("20.0", (600, 340, 640, 360), 0.99),
+    ]
+    ocr = RegionFakeOCR(boxes)
+
+    result = SmartLabMeasurementTable(FakeRuntime(), FakeUIA({}), ocr, target_window="SmartLab Studio").verify_parameters(
+        ScanParameters("1D_scan", 5.0, 120.0, 0.01, 20.0)
+    )
+
+    assert result["verified"] is True
+    assert [region for _, region, _ in ocr.regions] == [(0.18, 0.32, 0.51, 0.645), (0.62, 0.19, 0.81, 0.26)]
 
 
 def test_measurement_table_verifies_displayed_parameters_through_ocr():

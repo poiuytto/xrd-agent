@@ -63,3 +63,23 @@ def test_rapidocr_adapter_parses_object_result(tmp_path: Path):
 
     assert boxes[0].text == "Run"
     assert boxes[0].bbox_px == (10.0, 20.0, 30.0, 40.0)
+
+
+def test_rapidocr_region_maps_scaled_boxes_back_to_the_source_frame(tmp_path: Path):
+    from PIL import Image
+
+    source = tmp_path / "frame.png"
+    Image.new("RGB", (100, 200), "white").save(source)
+
+    class Result:
+        boxes = [[(20, 40), (60, 40), (60, 80), (20, 80)]]
+        txts = ["Start"]
+        scores = [0.99]
+
+    boxes = RapidOCREngine(lambda image: Result()).recognize_region(
+        source,
+        (0.1, 0.2, 0.6, 0.7),
+        scale=2,
+    )
+
+    assert boxes == [OCRBox("Start", (20.0, 60.0, 40.0, 80.0), 0.99)]

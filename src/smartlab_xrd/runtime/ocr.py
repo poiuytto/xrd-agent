@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from typing import Any
 
 
@@ -57,6 +58,66 @@ class RapidOCREngine:
             if label and confidence >= threshold and bbox[2] > bbox[0] and bbox[3] > bbox[1]:
                 output.append(OCRBox(label, bbox, confidence))
         return output
+
+    def recognize_region(
+        self,
+        image: Path,
+        region_norm: tuple[float, float, float, float],
+        *,
+        scale: int = 1,
+        min_confidence: float | None = None,
+    ) -> list[OCRBox]:
+        """Recognize a normalized subregion and return source-frame coordinates.
+
+        SmartLab uses small, dense grid headers. Cropping the known control
+        region before OCR is both faster and less ambiguous than searching the
+        complete application frame. The returned bounding boxes are mapped
+        back to the original frame, so existing frame-bound action safeguards
+        remain unchanged.
+        """
+        if scale < 1:
+            raise ValueError("OCR region scale must be at least 1")
+        left_norm, top_norm, right_norm, bottom_norm = region_norm
+        if not (0 <= left_norm < right_norm <= 1 and 0 <= top_norm < bottom_norm <= 1):
+            raise ValueError("OCR region must be an in-frame normalized rectangle")
+        try:
+            from PIL import Image
+        except Exception:
+            # Pillow is optional for the generic adapter. Falling back keeps
+            # non-Windows/test installations functional, albeit less precise.
+            return self.recognize(image, min_confidence=min_confidence)
+
+        with Image.open(image) as source:
+            width, height = source.size
+            left, top, right, bottom = (
+                round(left_norm * width),
+                round(top_norm * height),
+                round(right_norm * width),
+                round(bottom_norm * height),
+            )
+            if right <= left or bottom <= top:
+                return []
+            crop = source.crop((left, top, right, bottom))
+            if scale > 1:
+                crop = crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.LANCZOS)
+            with TemporaryDirectory(prefix="smartlab-ocr-") as directory:
+                cropped_path = Path(directory) / "region.png"
+                crop.save(cropped_path)
+                boxes = self.recognize(cropped_path, min_confidence=min_confidence)
+
+        return [
+            OCRBox(
+                box.text,
+                (
+                    left + box.bbox_px[0] / scale,
+                    top + box.bbox_px[1] / scale,
+                    left + box.bbox_px[2] / scale,
+                    top + box.bbox_px[3] / scale,
+                ),
+                box.confidence,
+            )
+            for box in boxes
+        ]
 
     def _load(self) -> None:
         if self.engine is not None:
