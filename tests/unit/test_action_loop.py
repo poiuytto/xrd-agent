@@ -179,6 +179,31 @@ def test_action_loop_stops_before_repeating_the_same_unverified_click_a_third_ti
         UIActionLoop(runtime, StaticVision(), Planner(), Verifier()).run(run_id="run", goal="focus Start")
 
 
+def test_action_loop_rejects_a_forbidden_setup_target_before_dispatching(tmp_path: Path):
+    windows = StaticWindowProvider(WindowSnapshot(1, (0, 0, 1000, 800)))
+    runtime = RuntimeV2(CaptureProvider(tmp_path, windows), windows, DryRunBackend())
+
+    class Planner:
+        def __init__(self):
+            self.plans = iter([
+                {"action": "click", "target": "OK button", "point": {"space": "frame_norm", "x": 0.4, "y": 0.5}, "expected_effect": "dialog closes", "confidence": 0.99},
+                {"action": "click", "target": "General Measurement", "point": {"space": "frame_norm", "x": 0.4, "y": 0.5}, "expected_effect": "dialog opens", "confidence": 0.99},
+                {"action": "complete", "target": "goal", "expected_effect": "done", "confidence": 0.99},
+            ])
+
+        def plan(self, observation, goal, state):
+            return next(self.plans)
+
+    result = UIActionLoop(runtime, StaticVision(), Planner(), StaticVerifier()).run(
+        run_id="run",
+        goal="open General Measurement",
+        forbidden_targets=("ok", "cancel", "apply", "run", "close"),
+    )
+
+    assert [item["status"] for item in result.history] == ["retry", "ok"]
+    assert result.history[0]["verification"]["reason"] == "plan target is forbidden for this goal"
+
+
 def test_ui_verifier_converts_observation_image_to_path(tmp_path: Path):
     class Qwen:
         image = None

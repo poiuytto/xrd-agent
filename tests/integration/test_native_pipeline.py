@@ -2,6 +2,7 @@ from pathlib import Path
 
 from smartlab_xrd.artifacts.store import ArtifactStore
 from smartlab_xrd.domain.models import ActionReceipt, AnalysisResult, Sample, ScanAdvice, ScanParameters
+from smartlab_xrd.domain.errors import SafetyViolation
 from smartlab_xrd.orchestrator.agent import OrchestratorAgent
 from smartlab_xrd.orchestrator.checkpoints import CheckpointStore
 from smartlab_xrd.safety.kernel import SafetyKernel
@@ -14,9 +15,11 @@ class FakeUiLoop:
     def __init__(self):
         self.goals = []
         self.plan_effects = []
+        self.forbidden_targets = []
 
-    def run(self, *, run_id, goal, max_steps):
+    def run(self, *, run_id, goal, max_steps, forbidden_targets=()):
         self.goals.append((run_id, goal))
+        self.forbidden_targets.append(forbidden_targets)
         return type("Result", (), {"status": "complete", "steps": 1})()
 
     def plan_action(self, goal, *, semantic_target=None, expected_effect=None):
@@ -61,6 +64,11 @@ class FakeMeasurementTable:
     def __init__(self):
         self.written = []
         self.verified = []
+        self.visible_checks = 0
+
+    def locate_visible_fields(self):
+        self.visible_checks += 1
+        return None, {}
 
     def write_parameters(self, *, run_id, params):
         self.written.append((run_id, params))
@@ -132,6 +140,43 @@ def test_native_pipeline_uses_measurement_table_without_qwen_for_parameter_write
     assert outcome["state"] == "COMPLETE"
     assert len(table.written) == 2
     assert len(table.verified) == 2
+    assert table.visible_checks == 2
     assert [path.name for _, path in output_file.files] == ["S_coarse.rasx", "S_fine.rasx"]
     assert all("visible fields must show" not in goal for _, goal in ui_loop.goals if _ != "plan")
     assert any("Hardware Control" in effect for effect in ui_loop.plan_effects)
+
+
+def test_native_pipeline_retries_setup_when_the_measurement_row_is_not_visible(tmp_path: Path):
+    class TableVisibleOnSecondAttempt(FakeMeasurementTable):
+        def locate_visible_fields(self):
+            self.visible_checks += 1
+            if self.visible_checks == 1:
+                raise SafetyViolation("SmartLab measurement field 'start' is unavailable")
+            return None, {}
+
+    table = TableVisibleOnSecondAttempt()
+    ui_loop = FakeUiLoop()
+    safety = SafetyKernel()
+    runner = NativePipelineRunner(
+        run_id="run-1",
+        runtime=None,
+        ui_loop=ui_loop,
+        smartlab=SmartLabWorkflow(None, safety),
+        scan_monitor=FakeMonitor(),
+        xtalyst=FakeXtalyst(),
+        plan_reviewer=FakePlanReview(),
+        analysis_reviewer=FakeAnalysisReview(),
+        safety=safety,
+        artifacts=ArtifactStore(tmp_path / "artifacts"),
+        output_root=tmp_path / "outputs",
+        coarse_parameters=ScanParameters("1D_scan", 5.0, 40.0, 0.02, 10.0),
+        measurement_table=table,
+    )
+
+    result = runner._configure(1, "coarse", ScanParameters("1D_scan", 5.0, 40.0, 0.02, 10.0))
+
+    assert result["status"] == "complete"
+    assert table.visible_checks == 2
+    assert len(ui_loop.goals) == 2
+    assert all("Do not click OK, Cancel, Apply, Run, or Close" in goal for _, goal in ui_loop.goals)
+    assert all(targets == ("ok", "cancel", "apply", "run", "close") for targets in ui_loop.forbidden_targets)

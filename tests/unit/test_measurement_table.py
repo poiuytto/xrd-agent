@@ -90,6 +90,21 @@ def test_measurement_table_uses_ocr_headers_and_current_values_when_uia_has_no_e
     assert click_points[-1] == {"space": "frame_norm", "x": 0.62, "y": 0.4375}
 
 
+def test_measurement_table_accepts_the_smartlab_start_header_ocr_alias_without_matching_standard():
+    boxes = [
+        OCRBox("Standard", (800, 150, 880, 170), 0.99),
+        OCRBox(". Star", (620, 372, 675, 395), 0.71),
+        OCRBox("5.0000", (620, 408, 664, 426), 0.99),
+    ]
+
+    field = SmartLabMeasurementTable(FakeRuntime(), FakeUIA({}), FakeOCR(boxes), target_window="SmartLab Studio").locate_field(
+        observation(), "start"
+    )
+
+    assert field.source == "rapidocr"
+    assert field.evidence["text"] == "5.0000"
+
+
 def test_measurement_table_verifies_displayed_parameters_through_ocr():
     boxes = [
         OCRBox("1D(scan)", (100, 200, 180, 220), 0.99),

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -38,7 +39,15 @@ class UIActionLoop:
         self.max_repeated_unverified_action = max_repeated_unverified_action
         self.on_action = on_action
 
-    def run(self, *, run_id: str, goal: str, max_steps: int = 20, semantic_target: tuple[str, ...] | None = None) -> UIActionLoopResult:
+    def run(
+        self,
+        *,
+        run_id: str,
+        goal: str,
+        max_steps: int = 20,
+        semantic_target: tuple[str, ...] | None = None,
+        forbidden_targets: tuple[str, ...] = (),
+    ) -> UIActionLoopResult:
         history: list[dict[str, Any]] = []
         for step in range(1, max_steps + 1):
             plan = {}
@@ -46,6 +55,22 @@ class UIActionLoop:
                 before, plan = self.plan_action(goal, semantic_target=semantic_target, history=history)
                 if plan["action"] == "complete":
                     return UIActionLoopResult("complete", step - 1, history)
+                if _targets_forbidden(plan.get("target"), forbidden_targets):
+                    self._reject_stalled_plan(plan, history)
+                    record = {
+                        "step": step,
+                        "status": "retry",
+                        "plan": plan,
+                        "verification": {
+                            "satisfied": False,
+                            "confidence": 1.0,
+                            "reason": "plan target is forbidden for this goal",
+                        },
+                    }
+                    history.append(record)
+                    if self.on_action is not None:
+                        self.on_action(record)
+                    continue
                 self._reject_stalled_plan(plan, history)
                 receipt, verification = self.execute_plan(
                     run_id=f"{run_id}:action_{step:06d}",
@@ -159,3 +184,8 @@ class UIActionLoop:
             plan.get("key"),
             tuple(plan.get("keys", [])) if isinstance(plan.get("keys"), list) else None,
         )
+
+
+def _targets_forbidden(target: Any, forbidden_targets: tuple[str, ...]) -> bool:
+    words = set(re.findall(r"[a-z0-9]+", str(target or "").casefold()))
+    return any(str(value).casefold() in words for value in forbidden_targets)

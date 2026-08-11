@@ -168,18 +168,35 @@ class NativePipelineRunner:
 
     def _configure(self, cycle: int, phase: str, params: ScanParameters):
         if self.measurement_table is not None:
-            setup = self.ui_loop.run(
-                run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:setup",
-                goal=(
-                    "Prepare SmartLab General Measurement for a scan. If it is not open, open it. "
-                    "Ensure Manual exchange slit and Detector conditions are enabled, Save measured data is enabled, "
-                    "and the scan mode is 1D(scan). Do not edit Start, Stop, Step, or Speed; "
-                    "those values are written by the deterministic UIA/OCR measurement-table controller."
-                ),
-                max_steps=self.ui_max_steps,
-            )
-            if setup.status != "complete":
-                raise SafetyViolation(f"{phase} scan setup did not complete")
+            setup = None
+            setup_steps = 0
+            for attempt in range(1, 3):
+                setup = self.ui_loop.run(
+                    run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:setup:{attempt}",
+                    goal=(
+                        "Prepare SmartLab General Measurement for a scan. If it is not open, open it. "
+                        "Ensure Manual exchange slit and Detector conditions are enabled, Save measured data is enabled, "
+                        "and the scan mode is 1D(scan). Do not edit Start, Stop, Step, or Speed; "
+                        "those values are written by the deterministic UIA/OCR measurement-table controller. "
+                        "Success requires that the General Measurement dialog remains open and its first measurement row "
+                        "with Start, Stop, Step, and Speed is visibly available. Do not click OK, Cancel, Apply, Run, or Close."
+                    ),
+                    max_steps=self.ui_max_steps,
+                    forbidden_targets=("ok", "cancel", "apply", "run", "close"),
+                )
+                setup_steps += setup.steps
+                if setup.status != "complete":
+                    raise SafetyViolation(f"{phase} scan setup did not complete")
+                try:
+                    self.measurement_table.locate_visible_fields()
+                    break
+                except SafetyViolation:
+                    if attempt == 2:
+                        raise SafetyViolation(
+                            f"{phase} scan setup completed without a visible General Measurement row after {attempt} attempts"
+                        )
+            if setup is None:
+                raise SafetyViolation(f"{phase} scan setup did not run")
             table = self.measurement_table.write_parameters(
                 run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:measurement_table",
                 params=params,
@@ -197,7 +214,7 @@ class NativePipelineRunner:
                 self._cycle_data[f"{phase}_output_verified"] = True
             return {
                 "status": "complete",
-                "setup_steps": setup.steps,
+                "setup_steps": setup_steps,
                 "parameters": params.to_dict(),
                 "measurement_table": table,
                 "output_file": output,

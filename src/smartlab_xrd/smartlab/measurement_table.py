@@ -54,8 +54,7 @@ class SmartLabMeasurementTable:
         sources: dict[str, str] = {}
         locations: dict[str, dict[str, Any]] = {}
         actions: list[dict[str, Any]] = []
-        before = self.runtime.observe(self.target_window)
-        fields = {name: self.locate_field(before, name) for name in _FIELDS}
+        before, fields = self.locate_visible_fields()
         for name in _FIELDS:
             field = fields[name]
             sources[name] = field.source
@@ -63,6 +62,12 @@ class SmartLabMeasurementTable:
             actions.extend(self._replace_field(run_id, before, field, values[name]))
             before = self.runtime.observe(self.target_window)
         return {"status": "configured", "source": sources, "locations": locations, "actions": actions}
+
+    def locate_visible_fields(self) -> tuple[Observation, dict[str, MeasurementField]]:
+        """Read-only preflight: require the first measurement row before editing it."""
+        observation = self.runtime.observe(self.target_window)
+        fields = {name: self.locate_field(observation, name) for name in _FIELDS}
+        return observation, fields
 
     def locate_field(self, observation: Observation, name: str) -> MeasurementField:
         if name not in _FIELDS:
@@ -239,6 +244,11 @@ class SmartLabMeasurementTable:
 
 def _matches_header(text: str, name: str) -> bool:
     normalized = _normal_text(text)
+    # SmartLab's narrow Start column is occasionally read as ``Star`` by
+    # RapidOCR. Do not use a generic prefix here: the nearby Energy mode
+    # value ``Standard`` would then become a false Start header.
+    if name == "start":
+        return normalized in {"start", "star"}
     return normalized.startswith(name)
 
 
