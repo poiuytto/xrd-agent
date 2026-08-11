@@ -21,13 +21,21 @@ class DialogLayoutAgent:
         self.qwen = qwen
         self.min_confidence = min_confidence
 
-    def locate(self, observation, dialog_name: str) -> DialogLayout:
+    def locate(self, observation, dialog_name: str, *, required_labels: tuple[str, ...] = ()) -> DialogLayout:
+        label_requirement = ""
+        if required_labels:
+            quoted_labels = ", ".join(repr(label) for label in required_labels)
+            label_requirement = (
+                f" The region must include the visible control labels: {quoted_labels}. "
+                "Include the complete dialog through its bottom command buttons, not only its table or content area."
+            )
         result = self.qwen.complete(
             prompt=(
                 "Inspect the SmartLab screenshot and locate the visible modal dialog named "
                 f"{dialog_name!r}. Return its frame-normalized bounding region only. "
                 "Exclude the application ribbon, toolbar, and all content outside that dialog. "
                 "Do not propose an action or a click point. region must be an object with left, top, right, bottom."
+                f"{label_requirement}"
             ),
             image=Path(observation.image),
             schema=DIALOG_LAYOUT_SCHEMA,
@@ -59,11 +67,26 @@ class DialogActionAgent:
     def plan_click(self, observation, *, dialog_name: str, labels: tuple[str, ...], expected_effect: str) -> dict:
         layout = self.layout_agent.locate(observation, dialog_name)
         plan = self.locator.plan_click_in_region(observation, labels, expected_effect, layout.region_norm)
+        layouts = [layout]
+        if plan is None:
+            # Qwen sometimes frames only the measurement grid and omits the
+            # dialog footer. A second, label-constrained layout request keeps
+            # the recovery semantic and scoped rather than widening blindly.
+            layout = self.layout_agent.locate(observation, dialog_name, required_labels=labels)
+            layouts.append(layout)
+            plan = self.locator.plan_click_in_region(observation, labels, expected_effect, layout.region_norm)
         if plan is None:
             raise SafetyViolation(f"No unique {labels[0]!r} control was found inside {dialog_name!r}")
         plan["dialog_layout"] = {
             "dialog": layout.name,
             "region_norm": {"left": layout.region_norm[0], "top": layout.region_norm[1], "right": layout.region_norm[2], "bottom": layout.region_norm[3]},
             "confidence": layout.confidence,
+            "attempts": [
+                {
+                    "region_norm": {"left": item.region_norm[0], "top": item.region_norm[1], "right": item.region_norm[2], "bottom": item.region_norm[3]},
+                    "confidence": item.confidence,
+                }
+                for item in layouts
+            ],
         }
         return plan

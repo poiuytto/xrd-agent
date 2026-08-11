@@ -14,13 +14,13 @@ def observation() -> Observation:
 
 
 class FakeQwen:
-    def __init__(self, response: dict) -> None:
-        self.response = response
+    def __init__(self, response: dict | list[dict]) -> None:
+        self.responses = list(response) if isinstance(response, list) else [response]
         self.calls: list[dict] = []
 
     def complete(self, **kwargs) -> dict:
         self.calls.append(kwargs)
-        return self.response
+        return self.responses.pop(0)
 
 
 class FakeUIA:
@@ -79,7 +79,7 @@ def test_dialog_action_refuses_ambiguous_exact_controls_inside_the_dialog():
     )
 
     with pytest.raises(SafetyViolation, match="No unique 'Run' control"):
-        DialogActionAgent(DialogLayoutAgent(FakeQwen(dialog_layout())), locator).plan_click(
+        DialogActionAgent(DialogLayoutAgent(FakeQwen([dialog_layout(), dialog_layout()])), locator).plan_click(
             observation(), dialog_name="General Measurement", labels=("Run",), expected_effect="scan starts"
         )
 
@@ -94,6 +94,23 @@ def test_dialog_action_uses_region_scoped_ocr_when_uia_has_no_candidate():
 
     assert plan["locator_source"] == "rapidocr"
     assert ocr.regions == [(0.2, 0.1, 0.8, 0.95)]
+
+
+def test_dialog_action_retries_layout_when_the_first_region_omits_the_bottom_run_button():
+    first_layout = dialog_layout() | {"region": {"left": 0.183, "top": 0.147, "right": 0.803, "bottom": 0.761}}
+    complete_layout = dialog_layout() | {"region": {"left": 0.183, "top": 0.09, "right": 0.803, "bottom": 0.93}}
+    qwen = FakeQwen([first_layout, complete_layout])
+    ocr = FakeOCR([OCRBox("Run", (397, 891, 429, 911), 0.99994)])
+    locator = SmartLabLocator(FakeUIA([]), ocr)
+
+    plan = DialogActionAgent(DialogLayoutAgent(qwen), locator).plan_click(
+        observation(), dialog_name="General Measurement", labels=("Run",), expected_effect="scan starts"
+    )
+
+    assert plan["point"] == {"space": "frame_norm", "x": 0.413, "y": 0.901}
+    assert plan["dialog_layout"]["region_norm"]["bottom"] == 0.93
+    assert len(qwen.calls) == 2
+    assert "must include the visible control labels" in qwen.calls[1]["prompt"]
 
 
 def test_layout_agent_rejects_low_confidence_or_a_wrong_dialog():
