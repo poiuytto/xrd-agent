@@ -4,12 +4,25 @@ import time
 import re
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..domain.models import AnalysisResult, Sample, ScanAdvice
 from .jobs import JobStore
 from .models import JobResult
 from .transport import TransientXtalystError
+
+
+class XtalystJobTimeout(TimeoutError):
+    """A job remained non-terminal until the operator-selected wait deadline."""
+
+    def __init__(self, job_id: str, last_status: str, last_payload: dict[str, Any]) -> None:
+        self.job_id = job_id
+        self.last_status = last_status
+        self.last_payload = last_payload
+        stage = str(last_payload.get("stage") or "unknown")
+        message = str(last_payload.get("message") or "").strip()
+        suffix = f", message={message}" if message else ""
+        super().__init__(f"Xtalyst job timed out: {job_id} (last_status={last_status}, stage={stage}{suffix})")
 
 
 class XtalystAdapter:
@@ -84,17 +97,29 @@ class XtalystAdapter:
         response = self.transport.request("GET", f"/api/jobs/{job_id}", idempotency_key=f"resume:{job_id}")
         return JobResult(job_id=job_id, status=str(response.payload.get("status", "unknown")), payload=response.payload)
 
-    def wait(self, job_id: str, *, timeout: float = 900.0, poll_interval: float = 5.0) -> AnalysisResult:
+    def wait(
+        self,
+        job_id: str,
+        *,
+        timeout: float = 900.0,
+        poll_interval: float = 5.0,
+        on_status: Callable[[JobResult], None] | None = None,
+    ) -> AnalysisResult:
         deadline = time.monotonic() + timeout
         terminal = {"done", "completed", "complete", "success", "succeeded", "failed", "error", "cancelled"}
+        last_status = "unknown"
+        last_payload: dict[str, Any] = {}
         while True:
             try:
                 job = self.resume(job_id)
-            except TransientXtalystError:
+            except TransientXtalystError as exc:
                 if time.monotonic() >= deadline:
-                    raise
+                    raise XtalystJobTimeout(job_id, last_status, last_payload) from exc
                 time.sleep(poll_interval)
                 continue
+            last_status, last_payload = job.status, job.payload
+            if on_status is not None:
+                on_status(job)
             status = job.status.casefold()
             if status in terminal:
                 try:
@@ -106,7 +131,7 @@ class XtalystAdapter:
                     continue
                 return self._analysis_from_payload(job_id, job.status, result_response.payload)
             if time.monotonic() >= deadline:
-                raise TimeoutError(f"Xtalyst job timed out: {job_id}")
+                raise XtalystJobTimeout(job_id, last_status, last_payload)
             time.sleep(poll_interval)
 
     @staticmethod

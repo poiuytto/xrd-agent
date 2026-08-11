@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from smartlab_xrd.domain.models import Sample
-from smartlab_xrd.xtalyst.adapter import XtalystAdapter
+from smartlab_xrd.xtalyst.adapter import XtalystAdapter, XtalystJobTimeout
 from smartlab_xrd.xtalyst.jobs import JobStore
 from smartlab_xrd.xtalyst.models import TransportResponse
 from smartlab_xrd.xtalyst.transport import HttpTransport, RetryPolicy, TransientXtalystError
@@ -120,6 +120,21 @@ def test_adapter_wait_retries_a_transient_gateway_error_fetching_the_result(tmp_
     result = adapter.wait("j1", timeout=1, poll_interval=0)
 
     assert result.verdict == "accepted"
+
+
+def test_adapter_wait_timeout_keeps_the_last_observed_job_state(tmp_path: Path):
+    class RunningTransport:
+        def request(self, method, path, **kwargs):
+            return TransportResponse(200, {"job_id": "j1", "status": "running", "stage": "stage3", "message": "refinement running"})
+
+    adapter = XtalystAdapter(RunningTransport(), JobStore(tmp_path / "jobs.json"))
+
+    with pytest.raises(XtalystJobTimeout) as error:
+        adapter.wait("j1", timeout=0, poll_interval=0)
+
+    assert error.value.job_id == "j1"
+    assert error.value.last_status == "running"
+    assert error.value.last_payload["stage"] == "stage3"
 
 
 def test_adapter_reports_a_nonterminal_survey_without_coarse_id(tmp_path: Path):

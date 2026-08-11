@@ -33,7 +33,7 @@ from .smartlab.native_pipeline import NativePipelineRunner
 from .smartlab.output_file import SmartLabOutputFile
 from .smartlab.scan_monitor import ScanMonitor
 from .smartlab.workflow import SmartLabWorkflow
-from .xtalyst.adapter import XtalystAdapter
+from .xtalyst.adapter import XtalystAdapter, XtalystJobTimeout
 from .xtalyst.jobs import JobStore
 from .xtalyst.transport import HttpTransport, RetryPolicy
 
@@ -223,7 +223,7 @@ def native_resume_analysis(args) -> dict:
         trust_env=args.xtalyst_trust_env,
     )
     xtalyst = XtalystAdapter(transport, JobStore(root / "xtalyst" / "jobs.json"))
-    result = xtalyst.wait(args.job_id, timeout=args.job_timeout, poll_interval=args.poll_interval)
+    result = _wait_for_xtalyst_job(xtalyst, args.job_id, args)
     return {
         "mode": "resume_analysis",
         "fine_file": str(fine_file),
@@ -254,13 +254,37 @@ def native_resubmit_analysis(args) -> dict:
     result = xtalyst.resubmit_analysis(coarse_file, fine_file, sample)
     terminal = {"done", "completed", "complete", "success", "succeeded", "failed", "error", "cancelled"}
     if result.status.casefold() not in terminal:
-        result = xtalyst.wait(result.job_id, timeout=args.job_timeout, poll_interval=args.poll_interval)
+        result = _wait_for_xtalyst_job(xtalyst, result.job_id, args)
     return {
         "mode": "resubmit_analysis",
         "coarse_file": str(coarse_file),
         "fine_file": str(fine_file),
         "analysis": result.to_dict(),
     }
+
+
+def _wait_for_xtalyst_job(xtalyst, job_id: str, args) -> AnalysisResult:
+    progress = ProgressReporter(getattr(args, "progress", "text"))
+
+    def on_status(job) -> None:
+        progress.emit(Event("xtalyst_job_status", job_id, {
+            "job_id": job_id,
+            "status": job.status,
+            "stage": job.payload.get("stage"),
+            "message": job.payload.get("message"),
+        }))
+
+    try:
+        return xtalyst.wait(
+            job_id,
+            timeout=args.job_timeout,
+            poll_interval=args.poll_interval,
+            on_status=on_status,
+        )
+    except XtalystJobTimeout as exc:
+        payload = {"last_status": exc.last_status, "last_payload": exc.last_payload}
+        progress.emit(Event("xtalyst_job_wait_timeout", job_id, {"job_id": job_id, **payload}))
+        return AnalysisResult(job_id, "timeout_waiting", raw=payload)
 
 
 def _prepare_native_target(runtime: RuntimeV2, uia: UIAutomationProbe, target_window: str) -> None:
@@ -353,6 +377,7 @@ def main(argv: list[str] | None = None) -> int:
     resume_parser.add_argument("--xtalyst-attempts", type=int, default=3)
     resume_parser.add_argument("--xtalyst-timeout", type=float, default=120.0)
     resume_parser.add_argument("--xtalyst-trust-env", action="store_true", help="allow Xtalyst HTTP requests to inherit system proxy settings")
+    resume_parser.add_argument("--progress", choices=("text", "jsonl", "none"), default="text")
     resubmit_parser = sub.add_parser("native-resubmit-analysis", help="submit existing scan files to Xtalyst again without controlling SmartLab")
     resubmit_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     resubmit_parser.add_argument("--coarse-file", type=Path, required=True)
@@ -368,6 +393,7 @@ def main(argv: list[str] | None = None) -> int:
     resubmit_parser.add_argument("--xtalyst-attempts", type=int, default=3)
     resubmit_parser.add_argument("--xtalyst-timeout", type=float, default=120.0)
     resubmit_parser.add_argument("--xtalyst-trust-env", action="store_true", help="allow Xtalyst HTTP requests to inherit system proxy settings")
+    resubmit_parser.add_argument("--progress", choices=("text", "jsonl", "none"), default="text")
     args = parser.parse_args(argv)
     try:
         if args.command == "demo":

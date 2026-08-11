@@ -122,6 +122,13 @@ class ProgressReporter:
             return f"[RUN] manual_review reason={payload.get('reason')}"
         if event.name == "local_smartlab_completed":
             return "[RUN] local SmartLab simulation completed"
+        if event.name == "xtalyst_job_status":
+            stage = payload.get("stage") or "unknown"
+            message = f" message={payload['message']}" if payload.get("message") else ""
+            return f"[XTALYST] job={payload.get('job_id')} status={payload.get('status')} stage={stage}{message}"
+        if event.name == "xtalyst_job_wait_timeout":
+            stage = payload.get("last_payload", {}).get("stage") or "unknown"
+            return f"[XTALYST] job={payload.get('job_id')} still pending after timeout; last_status={payload.get('last_status')} stage={stage}"
         return f"[EVENT] {event.name}"
 
 
