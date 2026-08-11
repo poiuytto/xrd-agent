@@ -88,6 +88,29 @@ class FakeOutputFile:
         return {"verified": True, "output_file": str(output_file)}
 
 
+class FakeRuntime:
+    def observe(self):
+        from smartlab_xrd.domain.models import Observation
+        return Observation("frame-dialog", "frame.png", (0, 0, 100, 100), 1, (0, 0, 100, 100), 96, True, 0.0)
+
+
+class FakeDialogActions:
+    def __init__(self):
+        self.calls = []
+
+    def plan_click(self, observation, *, dialog_name, labels, expected_effect):
+        self.calls.append((observation, dialog_name, labels, expected_effect))
+        return {
+            "action": "click",
+            "target": "Run",
+            "point": {"space": "frame_norm", "x": 0.5, "y": 0.9},
+            "expected_effect": expected_effect,
+            "confidence": 0.99,
+            "locator_source": "uia",
+            "dialog_layout": {"dialog": dialog_name},
+        }
+
+
 def test_native_pipeline_runs_each_state_and_completes(tmp_path: Path):
     artifacts = ArtifactStore(tmp_path / "artifacts")
     safety = SafetyKernel()
@@ -180,3 +203,33 @@ def test_native_pipeline_retries_setup_when_the_measurement_row_is_not_visible(t
     assert len(ui_loop.goals) == 2
     assert all("Do not click OK, Cancel, Apply, Run, or Close" in goal for _, goal in ui_loop.goals)
     assert all(targets == ("ok", "cancel", "apply", "run", "close") for targets in ui_loop.forbidden_targets)
+
+
+def test_native_pipeline_uses_scoped_dialog_actions_for_run(tmp_path: Path):
+    safety = SafetyKernel()
+    dialog_actions = FakeDialogActions()
+    ui_loop = FakeUiLoop()
+    params = ScanParameters("1D_scan", 5.0, 40.0, 0.02, 10.0)
+    runner = NativePipelineRunner(
+        run_id="run-1",
+        runtime=FakeRuntime(),
+        ui_loop=ui_loop,
+        smartlab=SmartLabWorkflow(None, safety),
+        scan_monitor=FakeMonitor(),
+        xtalyst=FakeXtalyst(),
+        plan_reviewer=FakePlanReview(),
+        analysis_reviewer=FakeAnalysisReview(),
+        safety=safety,
+        artifacts=ArtifactStore(tmp_path / "artifacts"),
+        output_root=tmp_path / "outputs",
+        coarse_parameters=params,
+        dialog_actions=dialog_actions,
+    )
+    runner._cycle_data["coarse_verified"] = True
+
+    result = runner._run_scan(1, Sample("A", "P", "S"), "coarse", params)
+
+    assert result["verification"]["satisfied"] is True
+    assert len(dialog_actions.calls) == 1
+    assert dialog_actions.calls[0][1:3] == ("General Measurement", ("Run",))
+    assert ui_loop.goals == []

@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..domain.errors import SafetyViolation
+from ..qwen.contracts import DIALOG_LAYOUT_SCHEMA
+
+
+@dataclass(frozen=True)
+class DialogLayout:
+    name: str
+    region_norm: tuple[float, float, float, float]
+    confidence: float
+
+
+class DialogLayoutAgent:
+    """Qwen agent for semantic dialog geometry, never for click coordinates."""
+
+    def __init__(self, qwen, *, min_confidence: float = 0.9) -> None:
+        self.qwen = qwen
+        self.min_confidence = min_confidence
+
+    def locate(self, observation, dialog_name: str) -> DialogLayout:
+        result = self.qwen.complete(
+            prompt=(
+                "Inspect the SmartLab screenshot and locate the visible modal dialog named "
+                f"{dialog_name!r}. Return its frame-normalized bounding region only. "
+                "Exclude the application ribbon, toolbar, and all content outside that dialog. "
+                "Do not propose an action or a click point. region must be an object with left, top, right, bottom."
+            ),
+            image=Path(observation.image),
+            schema=DIALOG_LAYOUT_SCHEMA,
+            context={"agent": "DialogLayoutAgent", "dialog": dialog_name},
+        )
+        if str(result["dialog"]).strip().casefold() != dialog_name.casefold():
+            raise SafetyViolation(f"Qwen did not confirm the expected dialog {dialog_name!r}")
+        confidence = float(result["confidence"])
+        if confidence < self.min_confidence:
+            raise SafetyViolation(f"Qwen dialog layout confidence is below {self.min_confidence:.2f}")
+        region = result["region"]
+        try:
+            values = tuple(float(region[name]) for name in ("left", "top", "right", "bottom"))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise SafetyViolation("Qwen dialog region must contain numeric left, top, right, and bottom") from exc
+        left, top, right, bottom = values
+        if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+            raise SafetyViolation("Qwen dialog region is outside the captured frame")
+        return DialogLayout(dialog_name, values, confidence)
+
+
+class DialogActionAgent:
+    """Deep module combining semantic layout with exact scoped control lookup."""
+
+    def __init__(self, layout_agent: DialogLayoutAgent, locator) -> None:
+        self.layout_agent = layout_agent
+        self.locator = locator
+
+    def plan_click(self, observation, *, dialog_name: str, labels: tuple[str, ...], expected_effect: str) -> dict:
+        layout = self.layout_agent.locate(observation, dialog_name)
+        plan = self.locator.plan_click_in_region(observation, labels, expected_effect, layout.region_norm)
+        if plan is None:
+            raise SafetyViolation(f"No unique {labels[0]!r} control was found inside {dialog_name!r}")
+        plan["dialog_layout"] = {
+            "dialog": layout.name,
+            "region_norm": {"left": layout.region_norm[0], "top": layout.region_norm[1], "right": layout.region_norm[2], "bottom": layout.region_norm[3]},
+            "confidence": layout.confidence,
+        }
+        return plan

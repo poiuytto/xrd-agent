@@ -39,6 +39,7 @@ class NativePipelineRunner:
         configuration_readback=None,
         measurement_table=None,
         output_file_controller=None,
+        dialog_actions=None,
     ) -> None:
         self.run_id = run_id
         self.runtime = runtime
@@ -59,6 +60,7 @@ class NativePipelineRunner:
         self.configuration_readback = configuration_readback
         self.measurement_table = measurement_table
         self.output_file_controller = output_file_controller
+        self.dialog_actions = dialog_actions
         self._cycle_number: int | None = None
         self._cycle_data: dict[str, Any] = {}
 
@@ -268,6 +270,8 @@ class NativePipelineRunner:
             raise SafetyViolation(f"{phase} scan cannot run before visual verification")
         if self.output_file_controller is not None and self._cycle_data.get(f"{phase}_output_verified") is not True:
             raise SafetyViolation(f"{phase} scan cannot run before SmartLab output-file verification")
+        if self.dialog_actions is not None:
+            return self._run_scoped_dialog_scan(cycle, sample, phase, params)
         run_goal = (
             f"Locate only the Run button corresponding to the current SmartLab {phase} scan configuration. "
             "Do not click any other control. Return exactly one click action."
@@ -284,6 +288,28 @@ class NativePipelineRunner:
         target = str(plan.get("target", "")).casefold()
         if plan.get("action") != "click" or "point" not in plan or not ("run" in target or "运行" in target):
             raise SafetyViolation("Qwen did not provide a single Run click plan")
+        self.smartlab.approve_run(sample, params, verified=True, cycle=cycle)
+        receipt, verification = self.ui_loop.execute_plan(
+            run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:run",
+            before=before,
+            plan=plan,
+            permit="run_scan",
+            payload_extra={"authorized": True, "verified": True, "params": params.to_dict()},
+        )
+        return {"receipt": receipt.to_dict(), "verification": verification}
+
+    def _run_scoped_dialog_scan(self, cycle: int, sample: Sample, phase: str, params: ScanParameters):
+        effect = (
+            "The SmartLab Hardware Control dialog is visible and presents an enabled Stop control, "
+            "or the General Measurement dialog visibly changes from Run to Stop, confirming the current scan started."
+        )
+        before = self.runtime.observe()
+        plan = self.dialog_actions.plan_click(
+            before,
+            dialog_name="General Measurement",
+            labels=("Run",),
+            expected_effect=effect,
+        )
         self.smartlab.approve_run(sample, params, verified=True, cycle=cycle)
         receipt, verification = self.ui_loop.execute_plan(
             run_id=f"{self.run_id}:cycle_{cycle:02d}:{phase}:run",

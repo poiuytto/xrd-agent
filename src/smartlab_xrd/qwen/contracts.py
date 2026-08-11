@@ -25,6 +25,15 @@ SCAN_PLAN_REVIEW_SCHEMA = {
     "required": ["approved", "confidence", "reason"],
     "properties": {"approved": {"type": "boolean"}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}, "reason": {"type": "string"}},
 }
+DIALOG_LAYOUT_SCHEMA = {
+    "type": "object",
+    "required": ["dialog", "region", "confidence"],
+    "properties": {
+        "dialog": {"type": "string"},
+        "region": {"type": "object"},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    },
+}
 
 _ACTION_ALIASES = {
     "点击": "click",

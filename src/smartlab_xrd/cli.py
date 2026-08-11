@@ -8,6 +8,7 @@ from .artifacts.store import ArtifactStore
 from .agents.analysis_review import AnalysisReviewAgent
 from .domain.events import Event
 from .agents.action_loop import UIActionLoop
+from .agents.dialog_actions import DialogActionAgent, DialogLayoutAgent
 from .agents.scan_plan_review import ScanPlanReviewAgent
 from .agents.ui_locator import SmartLabLocator, SmartLabReadback
 from .agents.ui_planner import UIPlannerAgent
@@ -162,6 +163,10 @@ def native_run(args) -> dict:
         locator=SmartLabLocator(uia, ocr, target_window=args.target_window),
         on_action=record_action,
     )
+    dialog_actions = DialogActionAgent(
+        DialogLayoutAgent(qwen),
+        SmartLabLocator(uia, ocr, target_window=args.target_window),
+    )
     measurement_table = SmartLabMeasurementTable(
         runtime,
         uia,
@@ -204,6 +209,7 @@ def native_run(args) -> dict:
         configuration_readback=SmartLabReadback(uia, ocr, target_window=args.target_window),
         measurement_table=measurement_table,
         output_file_controller=output_file,
+        dialog_actions=dialog_actions,
     )
     orchestrator = OrchestratorAgent(safety, artifacts, CheckpointStore(root / "checkpoints"), CyclePolicy(max_cycles=args.max_cycles))
     return orchestrator.run_sample(args.run_id, sample, runner)

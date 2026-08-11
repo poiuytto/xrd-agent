@@ -48,6 +48,46 @@ class SmartLabLocator:
             }
         return None
 
+    def plan_click_in_region(
+        self,
+        observation: Observation,
+        labels: tuple[str, ...],
+        expected_effect: str,
+        region_norm: tuple[float, float, float, float],
+    ) -> dict | None:
+        """Resolve one exact enabled control in a Qwen-confirmed dialog region."""
+        candidates: list[dict] = []
+        inspection = self.uia.inspect(self.target_window)
+        for control in inspection.get("controls", []):
+            if not control.get("enabled", False) or not _exact_matches(str(control.get("name", "")), labels):
+                continue
+            rect = tuple(control.get("rect_px", ()))
+            if len(rect) != 4:
+                continue
+            point = self._screen_center_to_point(rect, observation)
+            if point is not None and _inside(point, region_norm):
+                candidates.append({"point": point.to_dict(), "target": control.get("name") or labels[0], "confidence": float(control.get("confidence", 0.0)), "locator_source": "uia", "locator": control})
+        if len(candidates) == 1:
+            return {"action": "click", "expected_effect": expected_effect, **candidates[0]}
+        if len(candidates) > 1:
+            return None
+
+        try:
+            recognize_region = getattr(self.ocr, "recognize_region", None)
+            boxes = recognize_region(Path(observation.image), region_norm, scale=2) if callable(recognize_region) else self.ocr.recognize(Path(observation.image))
+        except RuntimeError:
+            boxes = []
+        ocr_candidates = []
+        for box in boxes:
+            if not _exact_matches(box.text, labels):
+                continue
+            point = self._ocr_center_to_point(box.bbox_px, observation)
+            if _inside(point, region_norm):
+                ocr_candidates.append({"point": point.to_dict(), "target": box.text, "confidence": box.confidence, "locator_source": "rapidocr", "locator": box.to_dict()})
+        if len(ocr_candidates) == 1:
+            return {"action": "click", "expected_effect": expected_effect, **ocr_candidates[0]}
+        return None
+
     @staticmethod
     def _screen_center_to_point(rect_px: tuple[int, int, int, int], observation: Observation) -> Point | None:
         left, top, right, bottom = observation.capture_rect_px
@@ -112,3 +152,13 @@ class SmartLabReadback:
 def _matches(text: str, labels: tuple[str, ...]) -> bool:
     normalized = "".join(text.casefold().split())
     return any("".join(label.casefold().split()) in normalized for label in labels)
+
+
+def _exact_matches(text: str, labels: tuple[str, ...]) -> bool:
+    normalized = "".join(text.casefold().split())
+    return any(normalized == "".join(label.casefold().split()) for label in labels)
+
+
+def _inside(point: Point, region_norm: tuple[float, float, float, float]) -> bool:
+    left, top, right, bottom = region_norm
+    return left <= point.x <= right and top <= point.y <= bottom
