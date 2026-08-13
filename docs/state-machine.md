@@ -5,3 +5,7 @@ The finite pipeline is `READY → CONFIGURE_COARSE → VERIFY_COARSE → RUN_COA
 The live end-to-end validation record, including a completed run that correctly
 reached `MANUAL_REVIEW` for an unreliable Xtalyst result, is in
 [`validation-record.md`](validation-record.md).
+
+The current implementation status and the proposed durable multi-sample
+continuous-run design are documented in
+[`project-status-and-continuous-workflow.md`](project-status-and-continuous-workflow.md).
