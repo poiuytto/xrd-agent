@@ -113,6 +113,21 @@ def test_dialog_action_retries_layout_when_the_first_region_omits_the_bottom_run
     assert "must include the visible control labels" in qwen.calls[1]["prompt"]
 
 
+def test_layout_agent_normalizes_qwen_per_mille_dialog_coordinates():
+    response = dialog_layout() | {"region": {"left": 184, "top": 86, "right": 804, "bottom": 874}}
+
+    layout = DialogLayoutAgent(FakeQwen(response)).locate(observation(), "General Measurement")
+
+    assert layout.region_norm == (0.184, 0.086, 0.804, 0.874)
+
+
+def test_layout_agent_rejects_coordinates_that_are_not_normalized_or_per_mille():
+    response = dialog_layout() | {"region": {"left": 1840, "top": 86, "right": 8040, "bottom": 874}}
+
+    with pytest.raises(SafetyViolation, match="outside the captured frame"):
+        DialogLayoutAgent(FakeQwen(response)).locate(observation(), "General Measurement")
+
+
 def test_layout_agent_rejects_low_confidence_or_a_wrong_dialog():
     response = dialog_layout() | {"dialog": "Hardware Control", "confidence": 0.5}
 

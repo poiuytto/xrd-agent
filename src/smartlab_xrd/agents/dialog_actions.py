@@ -12,6 +12,7 @@ class DialogLayout:
     name: str
     region_norm: tuple[float, float, float, float]
     confidence: float
+    coordinate_unit: str = "frame_norm"
 
 
 class DialogLayoutAgent:
@@ -34,7 +35,8 @@ class DialogLayoutAgent:
                 "Inspect the SmartLab screenshot and locate the visible modal dialog named "
                 f"{dialog_name!r}. Return its frame-normalized bounding region only. "
                 "Exclude the application ribbon, toolbar, and all content outside that dialog. "
-                "Do not propose an action or a click point. region must be an object with left, top, right, bottom."
+                "Do not propose an action or a click point. region must be an object with left, top, right, bottom, "
+                "where every value is a decimal from 0 to 1 (for example left=0.184, never left=184)."
                 f"{label_requirement}"
             ),
             image=Path(observation.image),
@@ -51,10 +53,11 @@ class DialogLayoutAgent:
             values = tuple(float(region[name]) for name in ("left", "top", "right", "bottom"))
         except (KeyError, TypeError, ValueError) as exc:
             raise SafetyViolation("Qwen dialog region must contain numeric left, top, right, and bottom") from exc
+        values, coordinate_unit = _normalize_region(values)
         left, top, right, bottom = values
         if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
             raise SafetyViolation("Qwen dialog region is outside the captured frame")
-        return DialogLayout(dialog_name, values, confidence)
+        return DialogLayout(dialog_name, values, confidence, coordinate_unit)
 
 
 class DialogActionAgent:
@@ -81,12 +84,28 @@ class DialogActionAgent:
             "dialog": layout.name,
             "region_norm": {"left": layout.region_norm[0], "top": layout.region_norm[1], "right": layout.region_norm[2], "bottom": layout.region_norm[3]},
             "confidence": layout.confidence,
+            "coordinate_unit": layout.coordinate_unit,
             "attempts": [
                 {
                     "region_norm": {"left": item.region_norm[0], "top": item.region_norm[1], "right": item.region_norm[2], "bottom": item.region_norm[3]},
                     "confidence": item.confidence,
+                    "coordinate_unit": item.coordinate_unit,
                 }
                 for item in layouts
             ],
         }
         return plan
+
+
+def _normalize_region(values: tuple[float, float, float, float]) -> tuple[tuple[float, float, float, float], str]:
+    """Accept documented frame fractions and a narrow per-mille recovery form.
+
+    Qwen occasionally emits ``184`` for the requested ``0.184``. Accept this
+    only when the entire rectangle fits the 0..1000 per-mille convention; do
+    not guess from screen-pixel coordinates.
+    """
+    if all(0 <= value <= 1 for value in values):
+        return values, "frame_norm"
+    if all(0 <= value <= 1000 for value in values) and any(value > 1 for value in values):
+        return tuple(value / 1000 for value in values), "per_mille_recovered"
+    return values, "invalid"
