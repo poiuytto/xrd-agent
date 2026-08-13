@@ -9,7 +9,6 @@ from .agents.analysis_review import AnalysisReviewAgent
 from .domain.events import Event
 from .agents.action_loop import UIActionLoop
 from .agents.dialog_actions import DialogActionAgent, DialogLayoutAgent
-from .agents.scan_plan_review import ScanPlanReviewAgent
 from .agents.ui_locator import SmartLabLocator, SmartLabReadback
 from .agents.ui_planner import UIPlannerAgent
 from .agents.ui_verifier import UIVerifierAgent
@@ -196,7 +195,6 @@ def native_run(args) -> dict:
         smartlab=SmartLabWorkflow(runtime, safety),
         scan_monitor=ScanMonitor(),
         xtalyst=xtalyst,
-        plan_reviewer=ScanPlanReviewAgent(qwen),
         analysis_reviewer=AnalysisReviewAgent(qwen),
         safety=safety,
         artifacts=artifacts,

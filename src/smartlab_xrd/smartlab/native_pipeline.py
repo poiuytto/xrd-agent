@@ -26,7 +26,6 @@ class NativePipelineRunner:
         smartlab: SmartLabWorkflow,
         scan_monitor,
         xtalyst,
-        plan_reviewer,
         analysis_reviewer,
         safety: SafetyKernel,
         artifacts: ArtifactStore,
@@ -47,7 +46,6 @@ class NativePipelineRunner:
         self.smartlab = smartlab
         self.scan_monitor = scan_monitor
         self.xtalyst = xtalyst
-        self.plan_reviewer = plan_reviewer
         self.analysis_reviewer = analysis_reviewer
         self.safety = safety
         self.artifacts = artifacts
@@ -134,9 +132,13 @@ class NativePipelineRunner:
         return advice.to_dict()
 
     def _review_fine_plan(self, cycle: int, sample: Sample):
-        decision = self.plan_reviewer.review(sample=sample.to_dict(), advice=self._cycle_data["advice"].to_dict())
-        if not decision.get("approved", False):
-            raise SafetyViolation(f"fine scan plan rejected: {decision.get('reason', 'unknown reason')}")
+        advice = self._cycle_data["advice"]
+        decision = {
+            "approved": True,
+            "source": "xtalyst_scan_advisor",
+            "reason": "Xtalyst fine-scan parameters accepted by policy",
+            "advice": advice.to_dict(),
+        }
         self._cycle_data["fine_plan_review"] = decision
         return decision
 

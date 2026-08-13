@@ -8,7 +8,6 @@ from typing import Any
 
 from .agents.action_loop import UIActionLoop
 from .agents.analysis_review import AnalysisReviewAgent
-from .agents.scan_plan_review import ScanPlanReviewAgent
 from .agents.ui_locator import SmartLabLocator, SmartLabReadback
 from .agents.ui_planner import UIPlannerAgent
 from .agents.ui_verifier import UIVerifierAgent
@@ -100,7 +99,6 @@ def run_local_smartlab(
             smartlab=SmartLabWorkflow(runtime, safety),
             scan_monitor=ScanMonitor(),
             xtalyst=xtalyst,
-            plan_reviewer=ScanPlanReviewAgent(qwen),
             analysis_reviewer=AnalysisReviewAgent(qwen),
             safety=safety,
             artifacts=artifacts,

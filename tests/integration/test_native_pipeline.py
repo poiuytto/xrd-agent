@@ -50,11 +50,6 @@ class FakeXtalyst:
         return AnalysisResult("job-1", "completed", "accepted", 8.0, "Al2O3", "R-3c", "complete")
 
 
-class FakePlanReview:
-    def review(self, *, sample, advice):
-        return {"approved": True, "confidence": 0.99, "reason": "safe"}
-
-
 class FakeAnalysisReview:
     def review(self, result):
         return {"decision": "complete", "confidence": 0.99, "reason": "accepted"}
@@ -121,7 +116,6 @@ def test_native_pipeline_runs_each_state_and_completes(tmp_path: Path):
         smartlab=SmartLabWorkflow(None, safety),
         scan_monitor=FakeMonitor(),
         xtalyst=FakeXtalyst(),
-        plan_reviewer=FakePlanReview(),
         analysis_reviewer=FakeAnalysisReview(),
         safety=safety,
         artifacts=artifacts,
@@ -148,7 +142,6 @@ def test_native_pipeline_uses_measurement_table_without_qwen_for_parameter_write
         smartlab=SmartLabWorkflow(None, safety),
         scan_monitor=FakeMonitor(),
         xtalyst=FakeXtalyst(),
-        plan_reviewer=FakePlanReview(),
         analysis_reviewer=FakeAnalysisReview(),
         safety=safety,
         artifacts=artifacts,
@@ -187,7 +180,6 @@ def test_native_pipeline_retries_setup_when_the_measurement_row_is_not_visible(t
         smartlab=SmartLabWorkflow(None, safety),
         scan_monitor=FakeMonitor(),
         xtalyst=FakeXtalyst(),
-        plan_reviewer=FakePlanReview(),
         analysis_reviewer=FakeAnalysisReview(),
         safety=safety,
         artifacts=ArtifactStore(tmp_path / "artifacts"),
@@ -217,7 +209,6 @@ def test_native_pipeline_uses_scoped_dialog_actions_for_run(tmp_path: Path):
         smartlab=SmartLabWorkflow(None, safety),
         scan_monitor=FakeMonitor(),
         xtalyst=FakeXtalyst(),
-        plan_reviewer=FakePlanReview(),
         analysis_reviewer=FakeAnalysisReview(),
         safety=safety,
         artifacts=ArtifactStore(tmp_path / "artifacts"),
@@ -233,3 +224,31 @@ def test_native_pipeline_uses_scoped_dialog_actions_for_run(tmp_path: Path):
     assert len(dialog_actions.calls) == 1
     assert dialog_actions.calls[0][1:3] == ("General Measurement", ("Run",))
     assert ui_loop.goals == []
+
+
+def test_native_pipeline_accepts_xtalyst_fine_advice_without_llm_review(tmp_path: Path):
+    safety = SafetyKernel()
+    advice = ScanAdvice("coarse-1", "1D_scan", 24.0, 70.0, 0.01, 10.0)
+    runner = NativePipelineRunner(
+        run_id="run-1",
+        runtime=None,
+        ui_loop=FakeUiLoop(),
+        smartlab=SmartLabWorkflow(None, safety),
+        scan_monitor=FakeMonitor(),
+        xtalyst=FakeXtalyst(),
+        analysis_reviewer=FakeAnalysisReview(),
+        safety=safety,
+        artifacts=ArtifactStore(tmp_path / "artifacts"),
+        output_root=tmp_path / "outputs",
+        coarse_parameters=ScanParameters("1D_scan", 5.0, 40.0, 0.02, 10.0),
+    )
+    runner._cycle_data["advice"] = advice
+
+    decision = runner._review_fine_plan(1, Sample("A", "P", "S", ("Si",)))
+
+    assert decision == {
+        "approved": True,
+        "source": "xtalyst_scan_advisor",
+        "reason": "Xtalyst fine-scan parameters accepted by policy",
+        "advice": advice.to_dict(),
+    }
