@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from .artifacts.store import ArtifactStore
+from .benchmark import DEFAULT_SAFE_TARGETS, native_ui_benchmark
 from .agents.analysis_review import AnalysisReviewAgent
 from .domain.events import Event
 from .agents.action_loop import UIActionLoop
@@ -93,6 +94,26 @@ def native_ui_check(root: Path, target_window: str) -> dict:
         "ocr_available": ocr_available,
         "ocr_error": ocr.error,
     }
+
+
+def native_ui_benchmark_command(args) -> dict:
+    uia = UIAutomationProbe()
+    runtime = build_windows_runtime(
+        args.artifact_dir,
+        title_contains=args.target_window,
+        post_action_delay=args.ui_settle_delay,
+        focus_target=uia.focus,
+    )
+    _prepare_native_target(runtime, uia, args.target_window)
+    return native_ui_benchmark(
+        args.artifact_dir,
+        args.target_window,
+        execute_safe_clicks=args.execute_safe_clicks,
+        safe_targets=tuple(args.recognition_target or DEFAULT_SAFE_TARGETS),
+        runtime=runtime,
+        uia=uia,
+        ocr=RapidOCREngine(),
+    )
 
 
 def native_goal(root: Path, target_window: str, endpoint: str, model: str, goal: str, max_steps: int, progress_mode: str = "text", ui_settle_delay: float = 0.8) -> dict:
@@ -337,6 +358,12 @@ def main(argv: list[str] | None = None) -> int:
     ui_check_parser = sub.add_parser("native-ui-check", help="inspect SmartLab UIA controls and OCR boxes without sending input")
     ui_check_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     ui_check_parser.add_argument("--target-window", default="SmartLab Studio")
+    benchmark_parser = sub.add_parser("native-ui-benchmark", help="benchmark SmartLab UIA/OCR recognition and explicitly safe non-scan clicks")
+    benchmark_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts-ui-benchmark"))
+    benchmark_parser.add_argument("--target-window", default="SmartLab Studio")
+    benchmark_parser.add_argument("--recognition-target", action="append", help="text/control label to benchmark; defaults to General Measurement")
+    benchmark_parser.add_argument("--execute-safe-clicks", action="store_true", help="send only allowlisted non-scan double-clicks; default is recognition-only")
+    benchmark_parser.add_argument("--ui-settle-delay", type=float, default=0.8)
     goal_parser = sub.add_parser("native-goal", help="run a low-risk Qwen observe-plan-act-verify loop on the live window")
     goal_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     goal_parser.add_argument("--target-window", default="SmartLab Studio")
@@ -411,6 +438,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(native_check(args.artifact_dir, args.target_window), ensure_ascii=False, indent=2))
         elif args.command == "native-ui-check":
             print(json.dumps(native_ui_check(args.artifact_dir, args.target_window), ensure_ascii=False, indent=2))
+        elif args.command == "native-ui-benchmark":
+            print(json.dumps(native_ui_benchmark_command(args), ensure_ascii=False, indent=2))
         elif args.command == "native-goal":
             print(json.dumps(native_goal(args.artifact_dir, args.target_window, args.endpoint, args.model, args.goal, args.max_steps, args.progress, args.ui_settle_delay), ensure_ascii=False, indent=2))
         elif args.command == "native-run":
