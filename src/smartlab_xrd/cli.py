@@ -24,6 +24,7 @@ from .runtime.ocr import RapidOCREngine
 from .runtime.uia import UIAutomationProbe
 from .qwen.client import DEFAULT_QWEN_ENDPOINT, DEFAULT_QWEN_MODEL, QwenClient, RecordingQwenClient
 from .runtime.windows import StaticWindowProvider, WindowSnapshot
+from .runtime.windows import Win32WindowTransformController
 from .local_closed_loop import run_local_closed_loop
 from .local_smartlab_run import run_local_smartlab
 from .observability import ProgressReporter
@@ -110,6 +111,12 @@ def native_ui_benchmark_command(args) -> dict:
         args.target_window,
         execute_safe_clicks=args.execute_safe_clicks,
         safe_targets=tuple(args.recognition_target or DEFAULT_SAFE_TARGETS),
+        random_window_scenarios=args.random_window_scenarios,
+        random_seed=args.random_seed,
+        min_scale=args.min_scale,
+        max_scale=args.max_scale,
+        transform_settle_delay=args.transform_settle_delay,
+        window_controller=Win32WindowTransformController(runtime.windows) if args.random_window_scenarios else None,
         runtime=runtime,
         uia=uia,
         ocr=RapidOCREngine(),
@@ -364,6 +371,11 @@ def main(argv: list[str] | None = None) -> int:
     benchmark_parser.add_argument("--recognition-target", action="append", help="text/control label to benchmark; defaults to General Measurement")
     benchmark_parser.add_argument("--execute-safe-clicks", action="store_true", help="send only allowlisted non-scan double-clicks; default is recognition-only")
     benchmark_parser.add_argument("--ui-settle-delay", type=float, default=0.8)
+    benchmark_parser.add_argument("--random-window-scenarios", type=int, default=0, help="random move/resize cases to run; restores SmartLab's original bounds afterward")
+    benchmark_parser.add_argument("--random-seed", type=int, help="seed for reproducible window perturbations")
+    benchmark_parser.add_argument("--min-scale", type=float, default=0.65)
+    benchmark_parser.add_argument("--max-scale", type=float, default=0.95)
+    benchmark_parser.add_argument("--transform-settle-delay", type=float, default=0.8)
     goal_parser = sub.add_parser("native-goal", help="run a low-risk Qwen observe-plan-act-verify loop on the live window")
     goal_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     goal_parser.add_argument("--target-window", default="SmartLab Studio")
@@ -448,7 +460,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(native_resume_analysis(args), ensure_ascii=False, indent=2))
         elif args.command == "native-resubmit-analysis":
             print(json.dumps(native_resubmit_analysis(args), ensure_ascii=False, indent=2))
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         parser.error(str(exc))
     return 0
 

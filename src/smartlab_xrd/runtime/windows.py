@@ -6,6 +6,17 @@ from ctypes import wintypes
 from dataclasses import dataclass
 
 
+class _WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [
+        ("length", wintypes.UINT),
+        ("flags", wintypes.UINT),
+        ("showCmd", wintypes.UINT),
+        ("ptMinPosition", wintypes.POINT),
+        ("ptMaxPosition", wintypes.POINT),
+        ("rcNormalPosition", wintypes.RECT),
+    ]
+
+
 @dataclass(frozen=True)
 class WindowSnapshot:
     handle: int | None
@@ -15,6 +26,8 @@ class WindowSnapshot:
     occlusion_ratio: float = 0.0
     title: str = ""
     process_id: int | None = None
+    maximized: bool = False
+    normal_rect_px: tuple[int, int, int, int] | None = None
 
 
 class WindowProvider:
@@ -62,6 +75,10 @@ class Win32WindowProvider(WindowProvider):
         self.user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         self.user32.GetWindowRect.restype = wintypes.BOOL
         self.user32.GetForegroundWindow.restype = wintypes.HWND
+        self.user32.IsZoomed.argtypes = [wintypes.HWND]
+        self.user32.IsZoomed.restype = wintypes.BOOL
+        self.user32.GetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(_WINDOWPLACEMENT)]
+        self.user32.GetWindowPlacement.restype = wintypes.BOOL
         self.user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
         self.user32.GetAncestor.restype = wintypes.HWND
         self.user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
@@ -110,6 +127,11 @@ class Win32WindowProvider(WindowProvider):
             raise RuntimeError(f"SmartLab window has invalid bounds: {rect}")
         process_id = self._process_id(hwnd)
         foreground = self._belongs_to_foreground(hwnd, process_id)
+        placement = _WINDOWPLACEMENT()
+        placement.length = ctypes.sizeof(_WINDOWPLACEMENT)
+        if not self.user32.GetWindowPlacement(hwnd, ctypes.byref(placement)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        normal = placement.rcNormalPosition
         return WindowSnapshot(
             handle=int(hwnd),
             rect_px=rect,
@@ -118,6 +140,8 @@ class Win32WindowProvider(WindowProvider):
             occlusion_ratio=self._occlusion_ratio(hwnd, rect, process_id, foreground),
             title=title,
             process_id=process_id,
+            maximized=bool(self.user32.IsZoomed(hwnd)),
+            normal_rect_px=(normal.left, normal.top, normal.right, normal.bottom),
         )
 
     def _text(self, hwnd: int) -> str:
@@ -172,6 +196,51 @@ class Win32WindowProvider(WindowProvider):
                 covered += max(0, min(right, other[2]) - max(left, other[0])) * max(0, min(bottom, other[3]) - max(top, other[1]))
             above = self.user32.GetWindow(above, self.GW_HWNDPREV)
         return _normalize_occlusion_ratio(covered / area)
+
+
+class Win32WindowTransformController:
+    """Move and resize one already-identified top-level window, then restore it."""
+
+    SWP_NOZORDER = 0x0004
+    SWP_NOACTIVATE = 0x0010
+    SW_RESTORE = 9
+    SW_MAXIMIZE = 3
+
+    def __init__(self, provider: Win32WindowProvider) -> None:
+        self.provider = provider
+        self.user32 = provider.user32
+        self.user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        self.user32.SetWindowPos.restype = wintypes.BOOL
+        self.user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.user32.ShowWindow.restype = wintypes.BOOL
+
+    def current(self, target: str) -> WindowSnapshot:
+        return self.provider.locate(target)
+
+    def virtual_desktop_rect(self) -> tuple[int, int, int, int]:
+        left = int(self.user32.GetSystemMetrics(Win32WindowProvider.SM_XVIRTUALSCREEN))
+        top = int(self.user32.GetSystemMetrics(Win32WindowProvider.SM_YVIRTUALSCREEN))
+        width = int(self.user32.GetSystemMetrics(Win32WindowProvider.SM_CXVIRTUALSCREEN))
+        height = int(self.user32.GetSystemMetrics(Win32WindowProvider.SM_CYVIRTUALSCREEN))
+        return left, top, left + width, top + height
+
+    def move_resize(self, snapshot: WindowSnapshot, rect_px: tuple[int, int, int, int]) -> None:
+        if snapshot.handle is None:
+            raise RuntimeError("SmartLab window has no Win32 handle")
+        left, top, right, bottom = rect_px
+        if right <= left or bottom <= top:
+            raise ValueError(f"invalid benchmark window bounds: {rect_px}")
+        # A maximized window ignores visible resize requests. Restore it before
+        # every perturbation; ``restore`` reapplies the original maximized state.
+        self.user32.ShowWindow(snapshot.handle, self.SW_RESTORE)
+        flags = self.SWP_NOZORDER | self.SWP_NOACTIVATE
+        if not self.user32.SetWindowPos(snapshot.handle, 0, left, top, right - left, bottom - top, flags):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def restore(self, snapshot: WindowSnapshot) -> None:
+        self.move_resize(snapshot, snapshot.normal_rect_px or snapshot.rect_px)
+        if snapshot.maximized:
+            self.user32.ShowWindow(snapshot.handle, self.SW_MAXIMIZE)
 
 
 _SHELL_TITLE_MARKERS = (

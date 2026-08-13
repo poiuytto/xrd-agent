@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from smartlab_xrd.domain.models import ActionReceipt, Observation
+from smartlab_xrd.runtime.windows import WindowSnapshot
 
 
 class FakeRuntime:
@@ -14,7 +15,7 @@ class FakeRuntime:
         self.commands = []
 
     def observe(self, target=None):
-        return self.observations.pop(0)
+        return self.observations.pop(0) if self.observations else Observation("repeat", "repeat.png", (0, 0, 1000, 1000), 1, (0, 0, 1000, 1000), 96, True, 0.0)
 
     def dispatch(self, command):
         self.commands.append(command)
@@ -38,6 +39,25 @@ class FakeOCR:
 
     def recognize(self, image: Path):
         return []
+
+
+class FakeWindowController:
+    def __init__(self) -> None:
+        self.original = WindowSnapshot(1, (0, 0, 1000, 1000), title="SmartLab Studio", maximized=True)
+        self.moves = []
+        self.restored = None
+
+    def current(self, target: str) -> WindowSnapshot:
+        return self.original
+
+    def virtual_desktop_rect(self) -> tuple[int, int, int, int]:
+        return (0, 0, 1600, 1200)
+
+    def move_resize(self, snapshot: WindowSnapshot, rect_px: tuple[int, int, int, int]) -> None:
+        self.moves.append((snapshot, rect_px))
+
+    def restore(self, snapshot: WindowSnapshot) -> None:
+        self.restored = snapshot
 
 
 def test_native_ui_benchmark_reports_recognition_without_sending_input(tmp_path: Path):
@@ -110,3 +130,48 @@ def test_native_ui_benchmark_rejects_non_allowlisted_click_targets(tmp_path: Pat
             uia=FakeUIA(),
             ocr=FakeOCR(),
         )
+
+
+def test_native_ui_benchmark_restores_window_after_seeded_random_transforms(tmp_path: Path):
+    from smartlab_xrd.benchmark import native_ui_benchmark
+
+    controller = FakeWindowController()
+    result = native_ui_benchmark(
+        tmp_path,
+        "SmartLab Studio",
+        safe_targets=("General Measurement",),
+        random_window_scenarios=3,
+        random_seed=17,
+        window_controller=controller,
+        runtime=FakeRuntime(),
+        uia=FakeUIA(),
+        ocr=FakeOCR(),
+    )
+
+    assert len(controller.moves) == 3
+    assert controller.restored == controller.original
+    assert result["window_perturbation"]["original_maximized"] is True
+    assert len(result["window_perturbation"]["scenarios"]) == 3
+    assert all(item[1] != controller.original.rect_px for item in controller.moves)
+
+
+def test_native_ui_benchmark_can_execute_the_allowlisted_click_in_every_transform_case(tmp_path: Path):
+    from smartlab_xrd.benchmark import native_ui_benchmark
+
+    runtime = FakeRuntime()
+    result = native_ui_benchmark(
+        tmp_path,
+        "SmartLab Studio",
+        execute_safe_clicks=True,
+        safe_targets=("General Measurement",),
+        random_window_scenarios=2,
+        random_seed=23,
+        window_controller=FakeWindowController(),
+        runtime=runtime,
+        uia=FakeUIA(),
+        ocr=FakeOCR(),
+    )
+
+    assert len(runtime.commands) == 3  # baseline plus two transformed cases
+    assert all(command.payload == {"benchmark_no_scan": True} for command in runtime.commands)
+    assert all(len(scenario["actions"]) == 1 for scenario in result["window_perturbation"]["scenarios"])
