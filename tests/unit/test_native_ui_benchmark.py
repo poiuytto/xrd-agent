@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from smartlab_xrd.domain.errors import SafetyViolation
 from smartlab_xrd.domain.models import ActionReceipt, Observation
 from smartlab_xrd.runtime.windows import WindowSnapshot
 
@@ -58,6 +59,18 @@ class FakeWindowController:
 
     def restore(self, snapshot: WindowSnapshot) -> None:
         self.restored = snapshot
+
+
+class RejectSecondDispatchRuntime(FakeRuntime):
+    def __init__(self) -> None:
+        super().__init__()
+        self.attempts = 0
+
+    def dispatch(self, command):
+        self.attempts += 1
+        if self.attempts == 2:
+            raise SafetyViolation("SmartLab became occluded after observation")
+        return super().dispatch(command)
 
 
 def test_native_ui_benchmark_reports_recognition_without_sending_input(tmp_path: Path):
@@ -175,3 +188,29 @@ def test_native_ui_benchmark_can_execute_the_allowlisted_click_in_every_transfor
     assert len(runtime.commands) == 3  # baseline plus two transformed cases
     assert all(command.payload == {"benchmark_no_scan": True} for command in runtime.commands)
     assert all(len(scenario["actions"]) == 1 for scenario in result["window_perturbation"]["scenarios"])
+
+
+def test_native_ui_benchmark_records_safety_rejection_and_continues_random_cases(tmp_path: Path):
+    from smartlab_xrd.benchmark import native_ui_benchmark
+
+    runtime = RejectSecondDispatchRuntime()
+    controller = FakeWindowController()
+    result = native_ui_benchmark(
+        tmp_path,
+        "SmartLab Studio",
+        execute_safe_clicks=True,
+        safe_targets=("General Measurement",),
+        random_window_scenarios=2,
+        random_seed=23,
+        window_controller=controller,
+        runtime=runtime,
+        uia=FakeUIA(),
+        ocr=FakeOCR(),
+    )
+
+    rejected = result["window_perturbation"]["scenarios"][0]["actions"][0]
+    assert rejected["status"] == "not_executed_safety_rejection"
+    assert rejected["error"]["type"] == "SafetyViolation"
+    assert len(runtime.commands) == 2  # baseline and the later scenario; rejected input was not sent
+    assert controller.restored == controller.original
+    assert (tmp_path / "benchmark" / "report.json").exists()

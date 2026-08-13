@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .artifacts.store import ArtifactStore
+from .domain.errors import SafetyViolation, StaleActionError
 from .domain.models import ActionCommand, Point
 
 
@@ -85,14 +86,11 @@ def native_ui_benchmark(
     if execute_safe_clicks:
         for index, target in enumerate(safe_targets, start=1):
             plan = _plan_safe_double_click(target, inspection, ocr_boxes, before)
-            action: dict[str, Any] = {"target": target, "plan": plan}
-            if plan is not None:
-                action["receipt"] = _dispatch_safe_click(runtime, before, plan, f"benchmark_safe_click_{index:03d}")
+            action, dispatched = _execute_safe_click(runtime, before, target, plan, f"benchmark_safe_click_{index:03d}")
+            if dispatched:
                 before = runtime.observe(target_window)
                 inspection = uia.inspect(target_window)
                 ocr_boxes = _recognize(ocr, Path(before.image))
-            else:
-                action["status"] = "not_executed_no_unique_target"
             report["actions"].append(action)
     if random_window_scenarios:
         original = window_controller.current(target_window)
@@ -139,17 +137,15 @@ def native_ui_benchmark(
                 if execute_safe_clicks:
                     for target_index, target in enumerate(safe_targets, start=1):
                         plan = _plan_safe_double_click(target, scenario_inspection, scenario_ocr, observation)
-                        action: dict[str, Any] = {"target": target, "plan": plan}
-                        if plan is not None:
-                            action["receipt"] = _dispatch_safe_click(
-                                runtime,
-                                observation,
-                                plan,
-                                f"benchmark_scenario_{perturbation.index:03d}_safe_click_{target_index:03d}",
-                            )
+                        action, dispatched = _execute_safe_click(
+                            runtime,
+                            observation,
+                            target,
+                            plan,
+                            f"benchmark_scenario_{perturbation.index:03d}_safe_click_{target_index:03d}",
+                        )
+                        if dispatched:
                             observation = runtime.observe(target_window)
-                        else:
-                            action["status"] = "not_executed_no_unique_target"
                         scenario["actions"].append(action)
                 scenarios.append(scenario)
         finally:
@@ -270,3 +266,19 @@ def _dispatch_safe_click(runtime, observation, plan: dict[str, Any], action_id: 
         payload={"benchmark_no_scan": True},
     )
     return runtime.dispatch(command).to_dict()
+
+
+def _execute_safe_click(runtime, observation, target: str, plan: dict[str, Any] | None, action_id: str) -> tuple[dict[str, Any], bool]:
+    action: dict[str, Any] = {"target": target, "plan": plan}
+    if plan is None:
+        action["status"] = "not_executed_no_unique_target"
+        return action, False
+    try:
+        action["receipt"] = _dispatch_safe_click(runtime, observation, plan, action_id)
+        return action, True
+    except (SafetyViolation, StaleActionError) as exc:
+        # RuntimeV2 rejects these before native input is injected. They are
+        # benchmark observations, not a reason to stop the remaining cases.
+        action["status"] = "not_executed_safety_rejection"
+        action["error"] = {"type": type(exc).__name__, "message": str(exc)}
+        return action, False
