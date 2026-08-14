@@ -30,10 +30,21 @@ def test_qwen_action_loop_dispatches_and_verifies_one_action(tmp_path: Path):
         {"action": "click", "target": "save", "point": {"space": "frame_norm", "x": 0.1, "y": 0.2}, "expected_effect": "save checked", "confidence": 0.99},
         {"action": "complete", "target": "goal", "expected_effect": "done", "confidence": 0.99},
     ])
-    result = UIActionLoop(runtime, StaticVision(), UIPlannerAgent(qwen), StaticVerifier()).run(run_id="run", goal="check save")
+    lifecycle = []
+    result = UIActionLoop(
+        runtime,
+        StaticVision(),
+        UIPlannerAgent(qwen),
+        StaticVerifier(),
+        on_lifecycle=lifecycle.append,
+    ).run(run_id="run", goal="check save")
     assert result.status == "complete"
     assert result.steps == 1
     assert result.history[0]["receipt"]["status"] == "ok"
+    assert [item["stage"] for item in lifecycle[:5]] == [
+        "planning", "planned", "dispatching", "verifying", "completed",
+    ]
+    assert lifecycle[3]["after"]["image"].endswith("frame_000002.png")
 
 
 def test_planner_retries_click_without_point(tmp_path: Path):

@@ -129,11 +129,36 @@ def native_goal(root: Path, target_window: str, endpoint: str, model: str, goal:
     runtime = build_windows_runtime(root, title_contains=target_window, post_action_delay=ui_settle_delay, focus_target=uia.focus)
     _prepare_native_target(runtime, uia, target_window)
     artifacts = ArtifactStore(root, event_sink=progress.emit)
-    qwen = QwenClient(endpoint, model=model, on_complete=progress.qwen, on_start=progress.qwen_start, on_retry=progress.qwen_retry, on_error=progress.qwen_error)
+    qwen_event_index = 0
+
+    def record_qwen(kind: str, callback, info: dict) -> None:
+        nonlocal qwen_event_index
+        callback(info)
+        qwen_event_index += 1
+        payload = {"kind": kind, **info}
+        artifacts.write_json(f"qwen/{qwen_event_index:06d}_{kind}.json", payload)
+        artifacts.append(Event(f"qwen_{kind}", "native_goal", payload))
+
+    qwen = QwenClient(
+        endpoint,
+        model=model,
+        on_complete=lambda info: record_qwen("completed", progress.qwen, info),
+        on_start=lambda info: record_qwen("started", progress.qwen_start, info),
+        on_retry=lambda info: record_qwen("retry", progress.qwen_retry, info),
+        on_error=lambda info: record_qwen("error", progress.qwen_error, info),
+    )
     def on_action(record):
         progress.action(record)
         artifacts.append(Event("ui_action_progress", "native_goal", record))
-    loop = UIActionLoop(runtime, VisionStateAgent(qwen), UIPlannerAgent(qwen), UIVerifierAgent(qwen), locator=SmartLabLocator(uia, RapidOCREngine(), target_window=target_window), on_action=on_action)
+    loop = UIActionLoop(
+        runtime,
+        VisionStateAgent(qwen),
+        UIPlannerAgent(qwen),
+        UIVerifierAgent(qwen),
+        locator=SmartLabLocator(uia, RapidOCREngine(), target_window=target_window),
+        on_action=on_action,
+        on_lifecycle=lambda record: artifacts.append(Event("ui_action_lifecycle", "native_goal", record)),
+    )
     result = loop.run(run_id="native_goal", goal=goal, max_steps=max_steps)
     for item in result.history:
         action_id = item["receipt"]["action_id"]
@@ -189,6 +214,7 @@ def native_run(args) -> dict:
         UIVerifierAgent(qwen),
         locator=SmartLabLocator(uia, ocr, target_window=args.target_window),
         on_action=record_action,
+        on_lifecycle=lambda record: artifacts.append(Event("ui_action_lifecycle", args.run_id, record)),
     )
     dialog_actions = DialogActionAgent(
         DialogLayoutAgent(qwen),
@@ -420,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
     dashboard_parser = sub.add_parser("agent-dashboard", help="show a read-only live GUI for agent events and Qwen screenshots")
     dashboard_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     dashboard_parser.add_argument("--poll-ms", type=int, default=300)
-    dashboard_parser.add_argument("--geometry", help="Tk window geometry, for example 1380x860+1940+20 on a second monitor")
+    dashboard_parser.add_argument("--geometry", required=True, help="safe Tk window geometry, for example 1380x860+1940+20 on a second monitor")
     resume_parser = sub.add_parser("native-resume-analysis", help="resume an existing Xtalyst analysis job without controlling SmartLab")
     resume_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     resume_parser.add_argument("--fine-file", type=Path, required=True)

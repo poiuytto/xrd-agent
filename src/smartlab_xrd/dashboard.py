@@ -105,6 +105,23 @@ class DashboardModel:
                 severity = "warning" if status == "retry" or verified is False else "normal"
                 summary = f"{self.last_action} · verified={verified}"
             self.detail = payload
+        elif name == "ui_action_lifecycle":
+            stage = str(payload.get("stage") or "unknown")
+            plan = payload.get("plan") if isinstance(payload.get("plan"), dict) else {}
+            action = str(plan.get("action") or "")
+            target = str(plan.get("target") or "")
+            if action or target:
+                self.last_action = f"{action or '?'} → {target or '?'}"
+            severity = "error" if stage == "failed" else "normal"
+            summary = f"UI action · {stage}"
+            if action or target:
+                summary += f" · {self.last_action}"
+            if payload.get("error"):
+                summary += f" · {payload['error']}"
+            self.detail = payload
+            if image is not None:
+                self.current_image = image
+                self.image_count = 1
         elif name == "native_pipeline_phase_failed":
             self.state = f"ERROR:{payload.get('phase', 'unknown')}"
             severity = "error"
@@ -194,6 +211,10 @@ def run_dashboard(
 ) -> None:
     if poll_ms < 100:
         raise ValueError("dashboard poll interval must be at least 100 ms")
+    if not geometry:
+        raise ValueError(
+            "dashboard requires an explicit --geometry on a safe second display or outside the SmartLab window"
+        )
     artifact_dir = artifact_dir.resolve()
     artifact_dir.mkdir(parents=True, exist_ok=True)
     _DashboardWindow(artifact_dir, poll_ms=poll_ms, geometry=geometry, title=title).run()
@@ -218,7 +239,7 @@ class _DashboardWindow:
         self.root = root
         root.title(title)
         root.minsize(1100, 700)
-        root.geometry(geometry or "1380x860+40+40")
+        root.geometry(geometry)
         root.configure(bg="#111827")
         self._build()
 
@@ -380,7 +401,13 @@ class _DashboardWindow:
 
 def _event_image(payload: dict[str, Any]) -> Path | None:
     images = _image_strings(payload)
-    return Path(images[-1]) if images else None
+    if images:
+        return Path(images[-1])
+    for key in ("after", "observation", "before"):
+        observation = payload.get(key)
+        if isinstance(observation, dict) and isinstance(observation.get("image"), str):
+            return Path(observation["image"])
+    return None
 
 
 def _image_strings(payload: dict[str, Any]) -> list[str]:

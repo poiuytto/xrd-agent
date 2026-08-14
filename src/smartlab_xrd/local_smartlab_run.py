@@ -76,7 +76,37 @@ def run_local_smartlab(
     try:
         runtime = build_windows_runtime(root, title_contains=target_window)
         _wait_for_window(runtime, target_window, timeout)
-        qwen = RecordingQwenClient(QwenClient(endpoint, model=model, timeout=qwen_timeout, on_complete=progress.qwen, on_start=progress.qwen_start, on_retry=progress.qwen_retry, on_error=progress.qwen_error), root / "qwen" / "calls.json")
+        artifacts = ArtifactStore(root, event_sink=progress.emit)
+        qwen_event_index = 0
+        action_index = 0
+
+        def record_qwen(kind: str, callback, info: dict) -> None:
+            nonlocal qwen_event_index
+            callback(info)
+            qwen_event_index += 1
+            payload = {"kind": kind, **info}
+            artifacts.write_json(f"qwen/{qwen_event_index:06d}_{kind}.json", payload)
+            artifacts.append(Event(f"qwen_{kind}", run_id, payload))
+
+        def record_action(record: dict[str, Any]) -> None:
+            nonlocal action_index
+            progress.action(record)
+            action_index += 1
+            artifacts.write_json(f"actions/{action_index:06d}.json", record)
+            artifacts.append(Event("ui_action_progress", run_id, record))
+
+        qwen = RecordingQwenClient(
+            QwenClient(
+                endpoint,
+                model=model,
+                timeout=qwen_timeout,
+                on_complete=lambda info: record_qwen("completed", progress.qwen, info),
+                on_start=lambda info: record_qwen("started", progress.qwen_start, info),
+                on_retry=lambda info: record_qwen("retry", progress.qwen_retry, info),
+                on_error=lambda info: record_qwen("error", progress.qwen_error, info),
+            ),
+            root / "qwen" / "calls.json",
+        )
         uia = UIAutomationProbe()
         ocr = RapidOCREngine()
         locator = SmartLabLocator(uia, ocr, target_window=target_window)
@@ -86,10 +116,10 @@ def run_local_smartlab(
             UIPlannerAgent(qwen),
             UIVerifierAgent(qwen),
             locator=locator,
-            on_action=progress.action,
+            on_action=record_action,
+            on_lifecycle=lambda record: artifacts.append(Event("ui_action_lifecycle", run_id, record)),
         )
         safety = SafetyKernel(max_cycles=1)
-        artifacts = ArtifactStore(root, event_sink=progress.emit)
         xtalyst_transport = LocalXtalystTransport(trace_path=root / "xtalyst" / "calls.json")
         xtalyst = XtalystAdapter(xtalyst_transport, JobStore(root / "xtalyst" / "jobs.json"))
         runner = NativePipelineRunner(

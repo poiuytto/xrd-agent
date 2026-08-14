@@ -29,6 +29,7 @@ class UIActionLoop:
         locator_min_confidence: float = 0.8,
         max_repeated_unverified_action: int = 2,
         on_action=None,
+        on_lifecycle=None,
     ) -> None:
         self.runtime = runtime
         self.vision = vision
@@ -38,6 +39,7 @@ class UIActionLoop:
         self.locator_min_confidence = locator_min_confidence
         self.max_repeated_unverified_action = max_repeated_unverified_action
         self.on_action = on_action
+        self.on_lifecycle = on_lifecycle
 
     def run(
         self,
@@ -52,7 +54,9 @@ class UIActionLoop:
         for step in range(1, max_steps + 1):
             plan = {}
             try:
+                self._emit_lifecycle({"stage": "planning", "step": step, "goal": goal})
                 before, plan = self.plan_action(goal, semantic_target=semantic_target, history=history)
+                self._emit_lifecycle({"stage": "planned", "step": step, "plan": plan, "observation": before.to_dict()})
                 if plan["action"] == "complete":
                     return UIActionLoopResult("complete", step - 1, history)
                 if _targets_forbidden(plan.get("target"), forbidden_targets):
@@ -86,6 +90,7 @@ class UIActionLoop:
                 if not verification.get("satisfied", False):
                     continue
             except Exception as exc:
+                self._emit_lifecycle({"stage": "failed", "step": step, "plan": plan, "error": str(exc)})
                 if self.on_action is not None:
                     self.on_action({"step": step, "status": "failed", "plan": plan, "error": str(exc)})
                 raise
@@ -114,12 +119,34 @@ class UIActionLoop:
         if plan["action"] == "complete":
             raise SafetyViolation("cannot execute a complete plan")
         command = self._command(run_id, before, plan, permit=permit, payload_extra=payload_extra)
+        self._emit_lifecycle({"stage": "dispatching", "run_id": run_id, "plan": plan, "before": before.to_dict()})
         receipt = self.runtime.dispatch(command)
         after = Observation.from_dict(receipt.evidence["after"])
+        self._emit_lifecycle({
+            "stage": "verifying",
+            "run_id": run_id,
+            "plan": plan,
+            "before": before.to_dict(),
+            "after": after.to_dict(),
+        })
         verification = self.verifier.verify(before, after, plan["expected_effect"])
+        self._emit_lifecycle({
+            "stage": "completed",
+            "run_id": run_id,
+            "plan": plan,
+            "after": after.to_dict(),
+            "verification": verification,
+        })
         if require_satisfied and not verification.get("satisfied", False):
             raise SafetyViolation(f"UI postcondition failed: {verification.get('reason', 'unknown reason')}")
         return receipt, verification
+
+    def _emit_lifecycle(self, record: dict[str, Any]) -> None:
+        if self.on_lifecycle is not None:
+            try:
+                self.on_lifecycle(record)
+            except Exception:
+                pass
 
     @staticmethod
     def _command(run_id: str, observation: Observation, plan: dict[str, Any], *, permit: str, payload_extra: dict[str, Any] | None = None) -> ActionCommand:

@@ -2,7 +2,7 @@
 
 ## Agent 实时监视 GUI
 
-使用 `python -m smartlab_xrd.cli agent-dashboard --artifact-dir .\artifacts` 可以打开只读
+使用 `python -m smartlab_xrd.cli agent-dashboard --artifact-dir .\artifacts --geometry "1380x860+1940+20"` 可以打开只读
 监视界面，实时查看状态机、Agent/Qwen 调用、UI 动作验证以及 LLM 当前识别的 SmartLab
 截图。仪器主机上应将界面放在第二显示器或 SmartLab 窗口之外。完整说明见
 [`docs/agent-dashboard.md`](docs/agent-dashboard.md)。

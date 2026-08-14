@@ -27,13 +27,14 @@ python -m smartlab_xrd.cli native-run `
   --progress text
 ```
 
-`--geometry` 使用 Tk 的 `宽x高+X+Y` 格式。示例将窗口放到主屏右侧的第二显示器。
-也可以省略该参数，使用默认的 `1380x860+40+40`。
+`--geometry` 是必填安全参数，使用 Tk 的 `宽x高+X+Y` 格式。示例将窗口放到主屏
+右侧的第二显示器。程序不会采用主屏默认位置，以免意外覆盖 SmartLab。
 
 ## 展示内容
 
 - 当前状态机阶段、cycle、活动 Agent 和 Qwen 状态。
-- 每次 UI 动作、目标、执行状态与后置条件验证结果。
+- 每次 UI 动作的 planning、planned、dispatching、verifying、completed 状态，以及
+  最终目标和后置条件验证结果。
 - Xtalyst 和 pipeline 阶段事件。
 - Qwen 的结构化识别结果或错误信息。
 - Qwen 请求正在处理时实际发送给模型的截图。`UIVerifierAgent` 使用动作前后两帧时，

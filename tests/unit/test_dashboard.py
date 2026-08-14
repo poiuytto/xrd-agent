@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
 
-from smartlab_xrd.dashboard import DashboardModel, EventTailReader, resolve_image_path
+import pytest
+
+from smartlab_xrd.dashboard import DashboardModel, EventTailReader, resolve_image_path, run_dashboard
 from smartlab_xrd import cli
 
 
@@ -97,3 +99,8 @@ def test_agent_dashboard_cli_passes_monitor_options_without_starting_an_agent(tm
     ]) == 0
 
     assert calls == [(tmp_path, {"poll_ms": 500, "geometry": "1200x800+1920+0"})]
+
+
+def test_dashboard_requires_an_explicit_safe_window_position(tmp_path: Path):
+    with pytest.raises(ValueError, match="explicit --geometry"):
+        run_dashboard(tmp_path)
