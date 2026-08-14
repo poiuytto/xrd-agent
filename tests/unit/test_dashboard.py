@@ -1,9 +1,13 @@
 import json
 from pathlib import Path
 
-import pytest
-
-from smartlab_xrd.dashboard import DashboardModel, EventTailReader, resolve_image_path, run_dashboard
+from smartlab_xrd.dashboard import (
+    DashboardModel,
+    EventTailReader,
+    MonitorBounds,
+    choose_dashboard_placement,
+    resolve_image_path,
+)
 from smartlab_xrd import cli
 
 
@@ -101,6 +105,32 @@ def test_agent_dashboard_cli_passes_monitor_options_without_starting_an_agent(tm
     assert calls == [(tmp_path, {"poll_ms": 500, "geometry": "1200x800+1920+0"})]
 
 
-def test_dashboard_requires_an_explicit_safe_window_position(tmp_path: Path):
-    with pytest.raises(ValueError, match="explicit --geometry"):
-        run_dashboard(tmp_path)
+def test_auto_geometry_centers_dashboard_on_a_left_hand_secondary_monitor():
+    placement = choose_dashboard_placement([
+        MonitorBounds(0, 0, 1707, 1019, True, "DISPLAY2"),
+        MonitorBounds(-2560, 271, 2560, 1392, False, "DISPLAY1"),
+    ])
+
+    assert placement.monitor == "DISPLAY1"
+    assert placement.secondary is True
+    assert (placement.x, placement.y, placement.width, placement.height) == (-1970, 537, 1380, 860)
+
+
+def test_auto_geometry_keeps_single_monitor_fallback_visible():
+    placement = choose_dashboard_placement([
+        MonitorBounds(0, 0, 1366, 728, True, "DISPLAY1"),
+    ])
+
+    assert placement.secondary is False
+    assert placement.x >= 0 and placement.y >= 0
+    assert placement.x + placement.width <= 1366
+    assert placement.y + placement.height <= 728
+
+
+def test_agent_dashboard_cli_defaults_to_auto_geometry(tmp_path: Path, monkeypatch):
+    calls = []
+    monkeypatch.setattr("smartlab_xrd.dashboard.run_dashboard", lambda root, **kwargs: calls.append((root, kwargs)))
+
+    assert cli.main(["agent-dashboard", "--artifact-dir", str(tmp_path)]) == 0
+
+    assert calls == [(tmp_path, {"poll_ms": 300, "geometry": "auto"})]

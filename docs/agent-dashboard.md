@@ -11,7 +11,7 @@ Agent 状态。
 ```powershell
 python -m smartlab_xrd.cli agent-dashboard `
   --artifact-dir .\artifacts `
-  --geometry "1380x860+1940+20"
+  --geometry auto
 ```
 
 再在另一个终端使用同一个 `--artifact-dir` 运行 Agent：
@@ -27,8 +27,13 @@ python -m smartlab_xrd.cli native-run `
   --progress text
 ```
 
-`--geometry` 是必填安全参数，使用 Tk 的 `宽x高+X+Y` 格式。示例将窗口放到主屏
-右侧的第二显示器。程序不会采用主屏默认位置，以免意外覆盖 SmartLab。
+`--geometry auto` 会枚举 Windows 显示器并把窗口居中放到面积最大的非主显示器，
+因此同时支持位于主屏左侧、右侧或上方的扩展屏。当前机器的左侧显示器不再需要手工
+计算负坐标。如果只有一个显示器，GUI 会缩放到主屏工作区内，并显示红色遮挡警告。
+
+仍可使用 Tk 的 `宽x高+X+Y` 格式手工覆盖自动布局，例如
+`--geometry "1100x760+40+40"`。该形式适合离线回放；与 SmartLab 同屏运行时仍可能
+触发遮挡保护。
 
 ## 展示内容
 

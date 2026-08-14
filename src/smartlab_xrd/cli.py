@@ -446,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
     dashboard_parser = sub.add_parser("agent-dashboard", help="show a read-only live GUI for agent events and Qwen screenshots")
     dashboard_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     dashboard_parser.add_argument("--poll-ms", type=int, default=300)
-    dashboard_parser.add_argument("--geometry", required=True, help="safe Tk window geometry, for example 1380x860+1940+20 on a second monitor")
+    dashboard_parser.add_argument("--geometry", default="auto", help="window geometry; default auto selects and centers on a secondary monitor")
     resume_parser = sub.add_parser("native-resume-analysis", help="resume an existing Xtalyst analysis job without controlling SmartLab")
     resume_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     resume_parser.add_argument("--fine-file", type=Path, required=True)

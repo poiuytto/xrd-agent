@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,26 @@ class TimelineEntry:
     severity: str
     detail: dict[str, Any]
     image: Path | None = None
+
+
+@dataclass(frozen=True)
+class MonitorBounds:
+    x: int
+    y: int
+    width: int
+    height: int
+    primary: bool
+    name: str
+
+
+@dataclass(frozen=True)
+class DashboardPlacement:
+    x: int
+    y: int
+    width: int
+    height: int
+    secondary: bool
+    monitor: str
 
 
 class DashboardModel:
@@ -206,22 +227,20 @@ def run_dashboard(
     artifact_dir: Path,
     *,
     poll_ms: int = 300,
-    geometry: str | None = None,
+    geometry: str = "auto",
     title: str = "SmartLab XRD Agent Monitor",
 ) -> None:
     if poll_ms < 100:
         raise ValueError("dashboard poll interval must be at least 100 ms")
     if not geometry:
-        raise ValueError(
-            "dashboard requires an explicit --geometry on a safe second display or outside the SmartLab window"
-        )
+        geometry = "auto"
     artifact_dir = artifact_dir.resolve()
     artifact_dir.mkdir(parents=True, exist_ok=True)
     _DashboardWindow(artifact_dir, poll_ms=poll_ms, geometry=geometry, title=title).run()
 
 
 class _DashboardWindow:
-    def __init__(self, artifact_dir: Path, *, poll_ms: int, geometry: str | None, title: str) -> None:
+    def __init__(self, artifact_dir: Path, *, poll_ms: int, geometry: str, title: str) -> None:
         import tkinter as tk
         from tkinter import ttk
 
@@ -239,9 +258,23 @@ class _DashboardWindow:
         self.root = root
         root.title(title)
         root.minsize(1100, 700)
-        root.geometry(geometry)
+        self.placement: DashboardPlacement | None = None
+        if geometry.strip().casefold() == "auto":
+            monitors = enumerate_monitors()
+            if not monitors:
+                monitors = [MonitorBounds(0, 0, root.winfo_screenwidth(), root.winfo_screenheight(), True, "default")]
+            self.placement = choose_dashboard_placement(monitors)
+            root.withdraw()
+            root.geometry(f"{self.placement.width}x{self.placement.height}+0+0")
+        else:
+            root.geometry(geometry)
         root.configure(bg="#111827")
         self._build()
+        if self.placement is not None:
+            root.deiconify()
+            root.update_idletasks()
+            _set_absolute_window_rect(root, self.placement)
+            root.update_idletasks()
 
     def run(self) -> None:
         self.root.after(50, self._poll)
@@ -276,10 +309,22 @@ class _DashboardWindow:
             self.labels[key] = label
             top.columnconfigure(column, weight=1)
 
+        if self.placement is not None and self.placement.secondary:
+            safety_text = (
+                f"只读监视器｜auto 已放置到 {self.placement.monitor}："
+                f"({self.placement.x}, {self.placement.y})"
+            )
+            safety_bg = "#14532d"
+        elif self.placement is not None:
+            safety_text = "只读监视器｜仅检测到单显示器；运行 SmartLab 时请勿让此窗口覆盖目标窗口"
+            safety_bg = "#991b1b"
+        else:
+            safety_text = "只读监视器｜请确认指定位置不覆盖 SmartLab"
+            safety_bg = "#78350f"
         warning = tk.Label(
             self.root,
-            text="只读监视器｜请放在第二屏或 SmartLab 窗口之外，避免触发遮挡保护",
-            bg="#78350f",
+            text=safety_text,
+            bg=safety_bg,
             fg="#fef3c7",
             anchor="w",
             padx=16,
@@ -436,3 +481,92 @@ def _result_summary(value: Any) -> str:
             if key in value:
                 return str(value[key])
     return str(value)
+
+
+def choose_dashboard_placement(monitors: list[MonitorBounds]) -> DashboardPlacement:
+    if not monitors:
+        raise ValueError("at least one monitor is required for automatic dashboard placement")
+    secondary = [monitor for monitor in monitors if not monitor.primary]
+    target = max(secondary or monitors, key=lambda monitor: monitor.width * monitor.height)
+    desired_width = 1380 if secondary else 1100
+    desired_height = 860 if secondary else 760
+    width = min(desired_width, max(1, target.width - 40))
+    height = min(desired_height, max(1, target.height - 40))
+    x = target.x + max(0, (target.width - width) // 2)
+    y = target.y + max(0, (target.height - height) // 2)
+    return DashboardPlacement(x, y, width, height, bool(secondary), target.name)
+
+
+def enumerate_monitors() -> list[MonitorBounds]:
+    if os.name != "nt":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG), ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+        class MONITORINFOEXW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", RECT),
+                ("rcWork", RECT),
+                ("dwFlags", wintypes.DWORD),
+                ("szDevice", wintypes.WCHAR * 32),
+            ]
+
+        monitors: list[MonitorBounds] = []
+        callback_type = ctypes.WINFUNCTYPE(
+            wintypes.BOOL,
+            wintypes.HMONITOR,
+            wintypes.HDC,
+            ctypes.POINTER(RECT),
+            wintypes.LPARAM,
+        )
+
+        def callback(handle, _hdc, _rect, _data):
+            info = MONITORINFOEXW()
+            info.cbSize = ctypes.sizeof(info)
+            if ctypes.windll.user32.GetMonitorInfoW(handle, ctypes.byref(info)):
+                work = info.rcWork
+                monitors.append(MonitorBounds(
+                    int(work.left),
+                    int(work.top),
+                    int(work.right - work.left),
+                    int(work.bottom - work.top),
+                    bool(info.dwFlags & 1),
+                    str(info.szDevice),
+                ))
+            return True
+
+        callback_ref = callback_type(callback)
+        ctypes.windll.user32.EnumDisplayMonitors(None, None, callback_ref, 0)
+        return monitors
+    except Exception:
+        return []
+
+
+def _set_absolute_window_rect(root, placement: DashboardPlacement) -> None:
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            flags = 0x0004  # SWP_NOZORDER
+            client_handle = root.winfo_id()
+            window_handle = ctypes.windll.user32.GetParent(client_handle) or client_handle
+            ctypes.windll.user32.SetWindowPos(
+                window_handle,
+                0,
+                placement.x,
+                placement.y,
+                placement.width,
+                placement.height,
+                flags,
+            )
+            return
+        except Exception:
+            pass
+    x = f"+{placement.x}" if placement.x >= 0 else str(placement.x)
+    y = f"+{placement.y}" if placement.y >= 0 else str(placement.y)
+    root.geometry(f"{placement.width}x{placement.height}{x}{y}")
