@@ -1,5 +1,12 @@
 # smartlab-xrd-agent
 
+## Agent 实时监视 GUI
+
+使用 `python -m smartlab_xrd.cli agent-dashboard --artifact-dir .\artifacts` 可以打开只读
+监视界面，实时查看状态机、Agent/Qwen 调用、UI 动作验证以及 LLM 当前识别的 SmartLab
+截图。仪器主机上应将界面放在第二显示器或 SmartLab 窗口之外。完整说明见
+[`docs/agent-dashboard.md`](docs/agent-dashboard.md)。
+
 ## 本机真实 Qwen + SmartLab UI 闭环
 
 除了单按钮 smoke test，本项目现在提供完整的本机 SmartLab UI 仿真器。它启动一个可见的 SmartLab Studio II 窗口，使用真实的 Windows `RuntimeV2`、`SendInput`、截图、RapidOCR/UIA 和 Qwen3.6，执行：

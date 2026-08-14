@@ -417,6 +417,10 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--ui-max-steps", type=int, default=30)
     run_parser.add_argument("--progress", choices=("text", "jsonl", "none"), default="text")
     run_parser.add_argument("--ui-settle-delay", type=float, default=0.8)
+    dashboard_parser = sub.add_parser("agent-dashboard", help="show a read-only live GUI for agent events and Qwen screenshots")
+    dashboard_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
+    dashboard_parser.add_argument("--poll-ms", type=int, default=300)
+    dashboard_parser.add_argument("--geometry", help="Tk window geometry, for example 1380x860+1940+20 on a second monitor")
     resume_parser = sub.add_parser("native-resume-analysis", help="resume an existing Xtalyst analysis job without controlling SmartLab")
     resume_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     resume_parser.add_argument("--fine-file", type=Path, required=True)
@@ -462,6 +466,10 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(native_goal(args.artifact_dir, args.target_window, args.endpoint, args.model, args.goal, args.max_steps, args.progress, args.ui_settle_delay), ensure_ascii=False, indent=2))
         elif args.command == "native-run":
             print(json.dumps(native_run(args), ensure_ascii=False, indent=2))
+        elif args.command == "agent-dashboard":
+            from .dashboard import run_dashboard
+
+            run_dashboard(args.artifact_dir, poll_ms=args.poll_ms, geometry=args.geometry)
         elif args.command == "native-resume-analysis":
             print(json.dumps(native_resume_analysis(args), ensure_ascii=False, indent=2))
         elif args.command == "native-resubmit-analysis":

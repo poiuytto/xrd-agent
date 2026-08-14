@@ -1,0 +1,411 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(frozen=True)
+class TimelineEntry:
+    timestamp: str
+    kind: str
+    summary: str
+    severity: str
+    detail: dict[str, Any]
+    image: Path | None = None
+
+
+class DashboardModel:
+    """Pure projection of persisted agent events for the read-only GUI."""
+
+    def __init__(self, *, max_entries: int = 500) -> None:
+        self.max_entries = max_entries
+        self.run_id = "-"
+        self.state = "IDLE"
+        self.cycle: int | str = "-"
+        self.agent = "-"
+        self.qwen_status = "空闲"
+        self.last_action = "-"
+        self.current_image: Path | None = None
+        self.image_count = 0
+        self.detail: dict[str, Any] = {}
+        self.timeline: list[TimelineEntry] = []
+
+    def apply(self, event: dict[str, Any]) -> TimelineEntry:
+        name = str(event.get("name") or "unknown")
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        self.run_id = str(event.get("run_id") or self.run_id)
+        timestamp = str(event.get("timestamp") or "")
+        severity = "normal"
+        image = _event_image(payload)
+
+        if name == "state_changed":
+            self.state = str(payload.get("state") or self.state)
+            self.cycle = payload.get("cycle", self.cycle)
+            summary = f"cycle {self.cycle} → {self.state}"
+            self.detail = payload
+        elif name == "run_started":
+            sample = (payload.get("sample") or {}).get("sample_no", "-")
+            self.state = "RUNNING"
+            summary = f"run started · sample={sample}"
+            self.detail = payload
+        elif name == "run_completed":
+            self.state = "COMPLETE"
+            summary = f"run completed · cycle={payload.get('cycle', self.cycle)}"
+            self.detail = payload
+        elif name == "manual_review_required":
+            self.state = "MANUAL_REVIEW"
+            severity = "warning"
+            summary = f"manual review · {payload.get('reason', 'reason unavailable')}"
+            self.detail = payload
+        elif name == "qwen_started":
+            self.agent = str((payload.get("context") or {}).get("agent") or "unknown")
+            self.qwen_status = "识别中"
+            self._set_visual(payload)
+            summary = f"{self.agent} · Qwen 识别开始 · attempt={payload.get('attempt', '?')}"
+            self.detail = {
+                "agent": self.agent,
+                "schema_required": payload.get("schema_required", []),
+                "images": _image_strings(payload),
+            }
+            image = self.current_image
+        elif name == "qwen_completed":
+            self.agent = str((payload.get("context") or {}).get("agent") or self.agent)
+            self.qwen_status = "完成"
+            self._set_visual(payload)
+            response = payload.get("response") if isinstance(payload.get("response"), dict) else {}
+            summary = _qwen_summary(self.agent, response)
+            self.detail = response
+            image = self.current_image
+        elif name == "qwen_retry":
+            self.agent = str((payload.get("context") or {}).get("agent") or self.agent)
+            self.qwen_status = "重试"
+            severity = "warning"
+            summary = f"{self.agent} · Qwen retry · {payload.get('error', '')}"
+            self.detail = payload
+        elif name == "qwen_error":
+            self.agent = str((payload.get("context") or {}).get("agent") or self.agent)
+            self.qwen_status = "错误"
+            severity = "error"
+            summary = f"{self.agent} · Qwen error · {payload.get('error', '')}"
+            self.detail = payload
+        elif name == "ui_action_progress":
+            plan = payload.get("plan") if isinstance(payload.get("plan"), dict) else {}
+            verification = payload.get("verification") if isinstance(payload.get("verification"), dict) else {}
+            action = str(plan.get("action") or "unknown")
+            target = str(plan.get("target") or "unknown")
+            self.last_action = f"{action} → {target}"
+            status = payload.get("status", "ok")
+            if status == "failed":
+                severity = "error"
+                summary = f"{self.last_action} · FAILED · {payload.get('error', '')}"
+            else:
+                verified = verification.get("satisfied", "n/a")
+                severity = "warning" if status == "retry" or verified is False else "normal"
+                summary = f"{self.last_action} · verified={verified}"
+            self.detail = payload
+        elif name == "native_pipeline_phase_failed":
+            self.state = f"ERROR:{payload.get('phase', 'unknown')}"
+            severity = "error"
+            summary = f"{payload.get('phase', 'phase')} failed · {payload.get('error', '')}"
+            self.detail = payload
+        elif name.startswith("native_pipeline_"):
+            phase = name.removeprefix("native_pipeline_")
+            summary = f"phase {phase} · {_result_summary(payload.get('result'))}"
+            self.detail = payload
+        elif name == "xtalyst_job_status":
+            summary = f"Xtalyst · {payload.get('status', '?')} · {payload.get('stage', 'unknown')}"
+            self.detail = payload
+        else:
+            summary = name
+            self.detail = payload
+
+        entry = TimelineEntry(timestamp, name, summary, severity, self.detail, image)
+        self.timeline.append(entry)
+        if len(self.timeline) > self.max_entries:
+            del self.timeline[: len(self.timeline) - self.max_entries]
+        return entry
+
+    def _set_visual(self, payload: dict[str, Any]) -> None:
+        images = [Path(value) for value in _image_strings(payload)]
+        self.image_count = len(images)
+        if images:
+            self.current_image = images[-1]
+
+
+class EventTailReader:
+    """Incrementally read complete UTF-8 JSONL records without blocking writers."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.offset = 0
+        self.buffer = b""
+
+    def read_new(self) -> list[dict[str, Any]]:
+        if not self.path.is_file():
+            return []
+        size = self.path.stat().st_size
+        if size < self.offset:
+            self.offset = 0
+            self.buffer = b""
+        with self.path.open("rb") as stream:
+            stream.seek(self.offset)
+            chunk = stream.read()
+            self.offset = stream.tell()
+        if not chunk:
+            return []
+        parts = (self.buffer + chunk).split(b"\n")
+        self.buffer = parts.pop()
+        events = []
+        for raw in parts:
+            if not raw.strip():
+                continue
+            try:
+                value = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if isinstance(value, dict):
+                events.append(value)
+        return events
+
+
+def resolve_image_path(recorded: Path, artifact_dir: Path) -> Path:
+    if recorded.is_absolute():
+        return recorded.resolve()
+    candidates = (
+        Path.cwd() / recorded,
+        artifact_dir.parent / recorded,
+        artifact_dir / recorded,
+        artifact_dir / "frames" / recorded.name,
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    return candidates[1].resolve()
+
+
+def run_dashboard(
+    artifact_dir: Path,
+    *,
+    poll_ms: int = 300,
+    geometry: str | None = None,
+    title: str = "SmartLab XRD Agent Monitor",
+) -> None:
+    if poll_ms < 100:
+        raise ValueError("dashboard poll interval must be at least 100 ms")
+    artifact_dir = artifact_dir.resolve()
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    _DashboardWindow(artifact_dir, poll_ms=poll_ms, geometry=geometry, title=title).run()
+
+
+class _DashboardWindow:
+    def __init__(self, artifact_dir: Path, *, poll_ms: int, geometry: str | None, title: str) -> None:
+        import tkinter as tk
+        from tkinter import ttk
+
+        self.tk = tk
+        self.ttk = ttk
+        self.artifact_dir = artifact_dir
+        self.poll_ms = poll_ms
+        self.reader = EventTailReader(artifact_dir / "events.jsonl")
+        self.model = DashboardModel()
+        self.rendered_entries = 0
+        self.displayed_image: Path | None = None
+        self.photo = None
+
+        root = tk.Tk()
+        self.root = root
+        root.title(title)
+        root.minsize(1100, 700)
+        root.geometry(geometry or "1380x860+40+40")
+        root.configure(bg="#111827")
+        self._build()
+
+    def run(self) -> None:
+        self.root.after(50, self._poll)
+        self.root.mainloop()
+
+    def _build(self) -> None:
+        tk, ttk = self.tk, self.ttk
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("Card.TFrame", background="#1f2937")
+        style.configure("CardTitle.TLabel", background="#1f2937", foreground="#9ca3af", font=("Segoe UI", 9))
+        style.configure("CardValue.TLabel", background="#1f2937", foreground="#f9fafb", font=("Segoe UI Semibold", 13))
+        style.configure("Treeview", background="#111827", foreground="#e5e7eb", fieldbackground="#111827", rowheight=28)
+        style.configure("Treeview.Heading", background="#374151", foreground="#f9fafb")
+        style.map("Treeview", background=[("selected", "#1d4ed8")])
+
+        top = ttk.Frame(self.root, padding=(14, 12))
+        top.pack(fill="x")
+        self.labels = {}
+        for column, (key, title) in enumerate((
+            ("state", "状态"), ("cycle", "Cycle"), ("agent", "当前 Agent"),
+            ("qwen", "Qwen"), ("action", "最近动作"),
+        )):
+            card = ttk.Frame(top, style="Card.TFrame", padding=(12, 8))
+            card.grid(row=0, column=column, sticky="nsew", padx=4)
+            ttk.Label(card, text=title, style="CardTitle.TLabel").pack(anchor="w")
+            label = ttk.Label(card, text="-", style="CardValue.TLabel")
+            label.pack(anchor="w", pady=(3, 0))
+            self.labels[key] = label
+            top.columnconfigure(column, weight=1)
+
+        warning = tk.Label(
+            self.root,
+            text="只读监视器｜请放在第二屏或 SmartLab 窗口之外，避免触发遮挡保护",
+            bg="#78350f",
+            fg="#fef3c7",
+            anchor="w",
+            padx=16,
+            pady=6,
+            font=("Microsoft YaHei UI", 10),
+        )
+        warning.pack(fill="x")
+
+        body = ttk.Panedwindow(self.root, orient="horizontal")
+        body.pack(fill="both", expand=True, padx=14, pady=12)
+        left = ttk.Frame(body)
+        right = ttk.Frame(body)
+        body.add(left, weight=2)
+        body.add(right, weight=3)
+
+        ttk.Label(left, text="Agent 操作时间线", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(0, 6))
+        self.tree = ttk.Treeview(left, columns=("time", "kind", "summary"), show="headings", selectmode="browse")
+        self.tree.heading("time", text="时间")
+        self.tree.heading("kind", text="类型")
+        self.tree.heading("summary", text="内容")
+        self.tree.column("time", width=92, stretch=False)
+        self.tree.column("kind", width=150, stretch=False)
+        self.tree.column("summary", width=440, stretch=True)
+        self.tree.tag_configure("error", foreground="#fca5a5")
+        self.tree.tag_configure("warning", foreground="#fcd34d")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", self._select_entry)
+
+        ttk.Label(right, text="LLM 当前视觉输入", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(0, 6))
+        self.image_meta = ttk.Label(right, text="等待视觉 Agent 截图…")
+        self.image_meta.pack(anchor="w", pady=(0, 6))
+        self.image_label = tk.Label(right, bg="#030712", fg="#9ca3af", text="暂无截图", anchor="center")
+        self.image_label.pack(fill="both", expand=True)
+
+        ttk.Label(right, text="识别结果 / 动作详情", font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w", pady=(10, 4))
+        self.detail = tk.Text(
+            right,
+            height=10,
+            bg="#0f172a",
+            fg="#d1fae5",
+            insertbackground="#f9fafb",
+            relief="flat",
+            font=("Cascadia Mono", 9),
+            wrap="word",
+        )
+        self.detail.pack(fill="x")
+        self.detail.configure(state="disabled")
+
+    def _poll(self) -> None:
+        changed = False
+        for event in self.reader.read_new():
+            entry = self.model.apply(event)
+            self._append_entry(entry)
+            changed = True
+        if changed:
+            self._refresh()
+        self.root.after(self.poll_ms, self._poll)
+
+    def _append_entry(self, entry: TimelineEntry) -> None:
+        children = self.tree.get_children()
+        if len(children) >= self.model.max_entries:
+            self.tree.delete(children[0])
+        time_text = entry.timestamp[11:19] if len(entry.timestamp) >= 19 else entry.timestamp
+        item = self.tree.insert("", "end", values=(time_text, entry.kind, entry.summary), tags=(entry.severity,))
+        self.tree.see(item)
+        self.rendered_entries += 1
+
+    def _refresh(self) -> None:
+        self.labels["state"].configure(text=self.model.state)
+        self.labels["cycle"].configure(text=str(self.model.cycle))
+        self.labels["agent"].configure(text=self.model.agent)
+        self.labels["qwen"].configure(text=self.model.qwen_status)
+        self.labels["action"].configure(text=self.model.last_action)
+        self._show_detail(self.model.detail)
+        if self.model.current_image is not None and self.model.current_image != self.displayed_image:
+            self._show_image(self.model.current_image, self.model.image_count)
+
+    def _select_entry(self, _event=None) -> None:
+        selected = self.tree.selection()
+        if not selected:
+            return
+        index = self.tree.index(selected[0])
+        if 0 <= index < len(self.model.timeline):
+            entry = self.model.timeline[index]
+            self._show_detail(entry.detail)
+            if entry.image is not None:
+                self._show_image(entry.image, 1)
+
+    def _show_detail(self, value: dict[str, Any]) -> None:
+        text = json.dumps(value, ensure_ascii=False, indent=2, default=str)
+        self.detail.configure(state="normal")
+        self.detail.delete("1.0", "end")
+        self.detail.insert("1.0", text)
+        self.detail.configure(state="disabled")
+
+    def _show_image(self, recorded: Path, image_count: int) -> None:
+        path = resolve_image_path(recorded, self.artifact_dir)
+        self.displayed_image = recorded
+        if not path.is_file():
+            self.image_label.configure(image="", text=f"截图尚未找到\n{path}")
+            self.image_meta.configure(text=str(path))
+            return
+        try:
+            from PIL import Image, ImageTk
+
+            with Image.open(path) as source:
+                image = source.copy()
+            width = max(self.image_label.winfo_width(), 640)
+            height = max(self.image_label.winfo_height(), 360)
+            image.thumbnail((width - 16, height - 16), Image.Resampling.LANCZOS)
+            self.photo = ImageTk.PhotoImage(image)
+            self.image_label.configure(image=self.photo, text="")
+            suffix = f"（共 {image_count} 帧，显示最新帧）" if image_count > 1 else ""
+            self.image_meta.configure(text=f"{path}{suffix}")
+        except Exception as exc:
+            self.image_label.configure(image="", text=f"无法显示截图\n{exc}")
+            self.image_meta.configure(text=str(path))
+
+
+def _event_image(payload: dict[str, Any]) -> Path | None:
+    images = _image_strings(payload)
+    return Path(images[-1]) if images else None
+
+
+def _image_strings(payload: dict[str, Any]) -> list[str]:
+    values = []
+    primary = payload.get("image")
+    if isinstance(primary, str) and primary:
+        values.append(primary)
+    secondary = payload.get("images")
+    if isinstance(secondary, list):
+        values.extend(str(item) for item in secondary if isinstance(item, (str, Path)) and str(item))
+    return values
+
+
+def _qwen_summary(agent: str, response: dict[str, Any]) -> str:
+    for key in ("action", "screen", "satisfied", "approved", "decision", "status"):
+        if key in response:
+            target = f" → {response['target']}" if response.get("target") else ""
+            confidence = f" · confidence={response['confidence']}" if "confidence" in response else ""
+            return f"{agent} · {key}={response[key]}{target}{confidence}"
+    return f"{agent} · Qwen completed"
+
+
+def _result_summary(value: Any) -> str:
+    if isinstance(value, dict):
+        for key in ("status", "verified", "job_id", "decision", "coarse_id"):
+            if key in value:
+                return str(value[key])
+    return str(value)

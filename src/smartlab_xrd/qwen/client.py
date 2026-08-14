@@ -53,17 +53,25 @@ class QwenClient:
         request_prompt = f"{prompt}\n\n{contract_hint}"
         last_error: Exception | None = None
         payload: Any = None
+        visual_info = {
+            "image": str(image) if image is not None else None,
+            "images": [str(path) for path in (images or [])],
+        }
         for attempt in range(2):
             try:
-                self._notify(self.on_start, {"attempt": attempt + 1, "context": context, "schema_required": list(schema.get("required", []))})
+                self._notify(self.on_start, {
+                    "attempt": attempt + 1,
+                    "context": context,
+                    "schema_required": list(schema.get("required", [])),
+                    **visual_info,
+                })
                 raw = self._request(content, request_prompt)
                 payload = normalize_contract_payload(_decode_payload(raw), schema)
                 validate_contract(payload, schema)
                 self._notify(self.on_complete, {
                     "index": None,
                     "model": self.model,
-                    "image": str(image) if image is not None else None,
-                    "images": [str(path) for path in (images or [])],
+                    **visual_info,
                     "schema_required": list(schema.get("required", [])),
                     "response": payload,
                     "context": context,
@@ -72,25 +80,26 @@ class QwenClient:
             except _QwenTransportError as exc:
                 last_error = exc
                 if attempt == 0:
-                    self._notify(self.on_retry, {"next_attempt": 2, "error": str(exc), "context": context, "schema_required": list(schema.get("required", []))})
+                    self._notify(self.on_retry, {"next_attempt": 2, "error": str(exc), "context": context, "schema_required": list(schema.get("required", [])), **visual_info})
                     continue
                 error = _endpoint_error(self.endpoint, exc)
                 self._notify(self.on_error, {
                     "error": str(error),
                     "context": context,
                     "schema_required": list(schema.get("required", [])),
+                    **visual_info,
                 })
                 raise error from exc
             except (SafetyViolation, TypeError, ValueError, json.JSONDecodeError) as exc:
                 last_error = exc
                 if attempt == 0:
-                    self._notify(self.on_retry, {"next_attempt": 2, "error": str(exc), "context": context, "schema_required": list(schema.get("required", []))})
+                    self._notify(self.on_retry, {"next_attempt": 2, "error": str(exc), "context": context, "schema_required": list(schema.get("required", [])), **visual_info})
                     request_prompt = (
                         f"{prompt}\n\n{contract_hint}\n"
                         f"The previous output violated the contract ({exc}). Retry with a complete JSON object only; "
                         "do not add explanation, Markdown, or omitted fields."
                     )
-        self._notify(self.on_error, {"error": str(last_error), "context": context, "schema_required": list(schema.get("required", []))})
+        self._notify(self.on_error, {"error": str(last_error), "context": context, "schema_required": list(schema.get("required", [])), **visual_info})
         raise SafetyViolation(
             f"Qwen response failed contract after retry: {last_error}; {_response_summary(payload)}"
         ) from last_error

@@ -214,13 +214,16 @@ def test_qwen_client_can_send_before_and_after_images(monkeypatch, tmp_path):
             return json.dumps({"choices": [{"message": {"content": '{"ok":true}'}}]}).encode()
 
     requests = []
+    starts = []
     monkeypatch.setattr("urllib.request.urlopen", lambda request, timeout: (requests.append(json.loads(request.data)) or Response()))
-    QwenClient().complete(
+    QwenClient(on_start=starts.append).complete(
         prompt="compare",
         images=[tmp_path / "before.png", tmp_path / "after.png"],
         schema={"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
     )
     assert len(requests[0]["messages"][0]["content"]) == 3
+    assert starts[0]["image"] is None
+    assert starts[0]["images"] == [str(tmp_path / "before.png"), str(tmp_path / "after.png")]
 
 
 def test_qwen_contract_rejects_points_without_explicit_coordinate_space():
