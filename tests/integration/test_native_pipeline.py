@@ -36,7 +36,11 @@ class FakeUiLoop:
 
 
 class FakeMonitor:
-    def wait_for_output(self, expected: Path, timeout: float):
+    def __init__(self):
+        self.calls = []
+
+    def wait_for_output(self, expected: Path, timeout: float, *, run_id=None, phase=None):
+        self.calls.append((expected, timeout, run_id, phase))
         expected.parent.mkdir(parents=True, exist_ok=True)
         expected.write_text("rasx", encoding="utf-8")
         return expected
@@ -109,12 +113,13 @@ class FakeDialogActions:
 def test_native_pipeline_runs_each_state_and_completes(tmp_path: Path):
     artifacts = ArtifactStore(tmp_path / "artifacts")
     safety = SafetyKernel()
+    monitor = FakeMonitor()
     runner = NativePipelineRunner(
         run_id="run-1",
         runtime=None,
         ui_loop=FakeUiLoop(),
         smartlab=SmartLabWorkflow(None, safety),
-        scan_monitor=FakeMonitor(),
+        scan_monitor=monitor,
         xtalyst=FakeXtalyst(),
         analysis_reviewer=FakeAnalysisReview(),
         safety=safety,
@@ -127,6 +132,10 @@ def test_native_pipeline_runs_each_state_and_completes(tmp_path: Path):
     assert (tmp_path / "outputs" / "S" / "cycle_01" / "S_coarse.rasx").exists()
     assert (tmp_path / "outputs" / "S" / "cycle_01" / "S_fine.rasx").exists()
     assert len(list((tmp_path / "artifacts" / "pipeline").glob("*.json"))) >= 12
+    assert [(run_id, phase) for _, _, run_id, phase in monitor.calls] == [
+        ("run-1:cycle_01", "coarse"),
+        ("run-1:cycle_01", "fine"),
+    ]
 
 
 def test_native_pipeline_uses_measurement_table_without_qwen_for_parameter_writes_and_readback(tmp_path: Path):
@@ -193,8 +202,8 @@ def test_native_pipeline_retries_setup_when_the_measurement_row_is_not_visible(t
     assert result["status"] == "complete"
     assert table.visible_checks == 2
     assert len(ui_loop.goals) == 2
-    assert all("Do not click OK, Cancel, Apply, Run, or Close" in goal for _, goal in ui_loop.goals)
-    assert all(targets == ("ok", "cancel", "apply", "run", "close") for targets in ui_loop.forbidden_targets)
+    assert all("Do not click OK, Cancel, Apply, Run, Stop, or Close" in goal for _, goal in ui_loop.goals)
+    assert all(targets == ("ok", "cancel", "apply", "run", "stop", "close") for targets in ui_loop.forbidden_targets)
 
 
 def test_native_pipeline_uses_scoped_dialog_actions_for_run(tmp_path: Path):

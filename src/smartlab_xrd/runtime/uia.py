@@ -48,7 +48,10 @@ class UIAutomationProbe:
         window = self._find_window(target)
         if window is None:
             return {"target": target, "available": self.available, "controls": [], "error": self.error}
-        controls = [self._describe(control) for control in self._controls(window)]
+        # Include the top-level window itself. Modal dialogs are often separate
+        # UIA roots, and callers need that rectangle to scope duplicate labels
+        # such as the General Measurement and completion-dialog OK buttons.
+        controls = [self._describe(window), *[self._describe(control) for control in self._controls(window)]]
         return {"target": target, "available": True, "controls": [item.to_dict() for item in controls if item]}
 
     def focus(self, target: str) -> bool:

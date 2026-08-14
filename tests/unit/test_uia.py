@@ -4,7 +4,7 @@ import pytest
 
 from smartlab_xrd.cli import _prepare_native_target
 from smartlab_xrd.domain.models import Observation
-from smartlab_xrd.runtime.uia import UIAutomationProbe
+from smartlab_xrd.runtime.uia import UIAElement, UIAutomationProbe
 
 
 def test_uia_focus_uses_the_target_window_focus_method():
@@ -21,6 +21,23 @@ def test_uia_focus_reports_missing_target_without_throwing():
     probe._find_window = lambda target: None
 
     assert probe.focus("SmartLab Studio") is False
+
+
+def test_uia_inspect_includes_the_top_level_window_for_modal_scoping():
+    root = object()
+    child = object()
+    probe = UIAutomationProbe()
+    probe._find_window = lambda target: root
+    probe._controls = lambda window: [child]
+    elements = {
+        root: UIAElement("Rigaku SmartLab Studio II", "Window", "", (100, 100, 500, 400), True, 0.0),
+        child: UIAElement("OK", "Button", "", (400, 340, 480, 380), True, 0.0),
+    }
+    probe._describe = lambda control: elements[control]
+
+    result = probe.inspect("Rigaku SmartLab Studio II")
+
+    assert [item["control_type"] for item in result["controls"]] == ["Window", "Button"]
 
 
 def test_native_target_preflight_rejects_a_terminal_or_occluded_target():

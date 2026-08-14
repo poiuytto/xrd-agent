@@ -72,8 +72,9 @@ SmartLab 窗口，保持前台且报告遮挡率为 0。基线和前两个随机
    实际运行配置之间还没有单一事实来源。
 3. checkpoint 没有保存粗扫/精扫文件、参数回读、Xtalyst job ID、动作收据和审核结果，
    进程重启后无法安全判断哪些副作用已经发生。
-4. `ScanMonitor` 主要等待目标文件出现，连续运行还需要文件大小稳定、可读取、校验和及
-   样品/阶段归属检查。
+4. 原生 `ScanMonitor` 已要求目标文件连续稳定，并等待 SmartLab 明确弹出
+   `General Measurement completed` 后才点击该弹窗的 `OK`；`running` 和 `stopped`
+   均不会推进状态机。连续运行仍需要补充文件可读取性、校验和及样品/阶段归属检查。
 5. 当前没有全局“仪器占用租约”。单进程内 RuntimeV2 可以串行动作，但还不能阻止两个
    agent 进程同时控制同一台 SmartLab。
 

@@ -116,7 +116,12 @@ class NativePipelineRunner:
         return self._run_scan(cycle, sample, "coarse", self._cycle_data["coarse_params"])
 
     def _wait_coarse(self, cycle: int, sample: Sample):
-        found = self.scan_monitor.wait_for_output(self._cycle_data["coarse_params"].output_file, timeout=self.scan_timeout)
+        found = self.scan_monitor.wait_for_output(
+            self._cycle_data["coarse_params"].output_file,
+            timeout=self.scan_timeout,
+            run_id=f"{self.run_id}:cycle_{cycle:02d}",
+            phase="coarse",
+        )
         self._cycle_data["coarse_file"] = found
         return str(found)
 
@@ -152,7 +157,12 @@ class NativePipelineRunner:
         return self._run_scan(cycle, sample, "fine", self._cycle_data["fine_params"])
 
     def _wait_fine(self, cycle: int, sample: Sample):
-        found = self.scan_monitor.wait_for_output(self._cycle_data["fine_params"].output_file, timeout=self.scan_timeout)
+        found = self.scan_monitor.wait_for_output(
+            self._cycle_data["fine_params"].output_file,
+            timeout=self.scan_timeout,
+            run_id=f"{self.run_id}:cycle_{cycle:02d}",
+            phase="fine",
+        )
         self._cycle_data["fine_file"] = found
         return str(found)
 
@@ -183,10 +193,11 @@ class NativePipelineRunner:
                         "and the scan mode is 1D(scan). Do not edit Start, Stop, Step, or Speed; "
                         "those values are written by the deterministic UIA/OCR measurement-table controller. "
                         "Success requires that the General Measurement dialog remains open and its first measurement row "
-                        "with Start, Stop, Step, and Speed is visibly available. Do not click OK, Cancel, Apply, Run, or Close."
+                        "with Start, Stop, Step, and Speed is visibly available. "
+                        "Do not click OK, Cancel, Apply, Run, Stop, or Close."
                     ),
                     max_steps=self.ui_max_steps,
-                    forbidden_targets=("ok", "cancel", "apply", "run", "close"),
+                    forbidden_targets=("ok", "cancel", "apply", "run", "stop", "close"),
                 )
                 setup_steps += setup.steps
                 if setup.status != "complete":
