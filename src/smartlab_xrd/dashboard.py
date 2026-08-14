@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -35,6 +38,80 @@ class DashboardPlacement:
     height: int
     secondary: bool
     monitor: str
+
+
+@dataclass(frozen=True)
+class NativeRunRequest:
+    run_id: str
+    appointment_no: str
+    project_no: str
+    sample_no: str
+    elements: str
+    crystal_system: str
+    target_window: str
+    coarse_start: float
+    coarse_stop: float
+    coarse_step: float
+    coarse_speed: float
+    max_cycles: int
+
+    @classmethod
+    def from_strings(cls, values: dict[str, str]) -> "NativeRunRequest":
+        required = ("run_id", "appointment_no", "project_no", "sample_no", "elements", "target_window")
+        missing = [name for name in required if not str(values.get(name, "")).strip()]
+        if missing:
+            raise ValueError(f"required frontend parameters are empty: {', '.join(missing)}")
+        try:
+            coarse_start = float(values["coarse_start"])
+            coarse_stop = float(values["coarse_stop"])
+            coarse_step = float(values["coarse_step"])
+            coarse_speed = float(values["coarse_speed"])
+            max_cycles = int(values["max_cycles"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("scan parameters must contain valid numbers") from exc
+        if coarse_stop <= coarse_start:
+            raise ValueError("coarse_stop must be greater than coarse_start")
+        if coarse_step <= 0 or coarse_speed <= 0:
+            raise ValueError("coarse_step and coarse_speed must be positive")
+        if max_cycles < 1:
+            raise ValueError("max_cycles must be at least one")
+        return cls(
+            run_id=values["run_id"].strip(),
+            appointment_no=values["appointment_no"].strip(),
+            project_no=values["project_no"].strip(),
+            sample_no=values["sample_no"].strip(),
+            elements=values.get("elements", "").strip(),
+            crystal_system=values.get("crystal_system", "").strip(),
+            target_window=values["target_window"].strip(),
+            coarse_start=coarse_start,
+            coarse_stop=coarse_stop,
+            coarse_step=coarse_step,
+            coarse_speed=coarse_speed,
+            max_cycles=max_cycles,
+        )
+
+    def cli_args(self, artifact_dir: Path) -> list[str]:
+        args = [
+            "native-run",
+            "--run-id", self.run_id,
+            "--appointment-no", self.appointment_no,
+            "--project-no", self.project_no,
+            "--sample-no", self.sample_no,
+            "--elements", self.elements,
+        ]
+        if self.crystal_system:
+            args.extend(("--crystal-system", self.crystal_system))
+        args.extend((
+            "--target-window", self.target_window,
+            "--coarse-start", str(self.coarse_start),
+            "--coarse-stop", str(self.coarse_stop),
+            "--coarse-step", str(self.coarse_step),
+            "--coarse-speed", str(self.coarse_speed),
+            "--max-cycles", str(self.max_cycles),
+            "--artifact-dir", str(artifact_dir.resolve()),
+            "--progress", "none",
+        ))
+        return args
 
 
 class DashboardModel:
@@ -228,7 +305,7 @@ def run_dashboard(
     *,
     poll_ms: int = 300,
     geometry: str = "auto",
-    title: str = "SmartLab XRD Agent Monitor",
+    title: str = "SmartLab XRD Agent Console",
 ) -> None:
     if poll_ms < 100:
         raise ValueError("dashboard poll interval must be at least 100 ms")
@@ -253,6 +330,9 @@ class _DashboardWindow:
         self.rendered_entries = 0
         self.displayed_image: Path | None = None
         self.photo = None
+        self.agent_process: subprocess.Popen | None = None
+        self.agent_log = None
+        self.agent_log_path: Path | None = None
 
         root = tk.Tk()
         self.root = root
@@ -271,6 +351,7 @@ class _DashboardWindow:
             root.geometry(geometry)
         root.configure(bg="#111827")
         self._build()
+        root.protocol("WM_DELETE_WINDOW", self._close)
         if self.placement is not None:
             root.deiconify()
             root.update_idletasks()
@@ -312,15 +393,15 @@ class _DashboardWindow:
 
         if self.placement is not None and self.placement.secondary:
             safety_text = (
-                f"只读监视器｜auto 已放置到 {self.placement.monitor}："
+                f"Agent 控制台｜auto 已放置到 {self.placement.monitor}："
                 f"({self.placement.x}, {self.placement.y})"
             )
             safety_bg = "#14532d"
         elif self.placement is not None:
-            safety_text = "只读监视器｜仅检测到单显示器；运行 SmartLab 时请勿让此窗口覆盖目标窗口"
+            safety_text = "Agent 控制台｜仅检测到单显示器；运行 SmartLab 时请勿让此窗口覆盖目标窗口"
             safety_bg = "#991b1b"
         else:
-            safety_text = "只读监视器｜请确认指定位置不覆盖 SmartLab"
+            safety_text = "Agent 控制台｜请确认指定位置不覆盖 SmartLab"
             safety_bg = "#78350f"
         warning = tk.Label(
             self.root,
@@ -341,6 +422,8 @@ class _DashboardWindow:
         body.add(left, weight=2)
         body.add(right, weight=3)
 
+        self._build_run_form(left)
+        ttk.Separator(left, orient="horizontal").pack(fill="x", pady=(8, 8))
         ttk.Label(left, text="Agent 操作时间线", font=("Microsoft YaHei UI", 12, "bold")).pack(anchor="w", pady=(0, 6))
         self.tree = ttk.Treeview(left, columns=("time", "kind", "summary"), show="headings", selectmode="browse")
         self.tree.heading("time", text="时间")
@@ -374,6 +457,70 @@ class _DashboardWindow:
         self.detail.pack(fill="x")
         self.detail.configure(state="disabled")
 
+    def _build_run_form(self, parent) -> None:
+        tk, ttk = self.tk, self.ttk
+        defaults = {
+            "run_id": "run_S01_001",
+            "appointment_no": "A01",
+            "project_no": "P01",
+            "sample_no": "S01",
+            "elements": "Si",
+            "crystal_system": "cubic",
+            "target_window": "SmartLab Studio",
+            "coarse_start": "5.0",
+            "coarse_stop": "120.0",
+            "coarse_step": "0.01",
+            "coarse_speed": "20.0",
+            "max_cycles": "3",
+        }
+        saved = self._load_form_values()
+        defaults.update({key: str(value) for key, value in saved.items() if key in defaults})
+        self.run_vars = {name: tk.StringVar(value=value) for name, value in defaults.items()}
+
+        frame = ttk.LabelFrame(parent, text="运行参数", padding=(8, 6))
+        frame.pack(fill="x")
+        fields = (
+            ("run_id", "Run ID"),
+            ("sample_no", "样品号"),
+            ("appointment_no", "预约号"),
+            ("project_no", "项目号"),
+            ("elements", "元素"),
+            ("crystal_system", "晶系"),
+            ("coarse_start", "粗扫 Start"),
+            ("coarse_stop", "粗扫 Stop"),
+            ("coarse_step", "Step"),
+            ("coarse_speed", "Speed"),
+            ("max_cycles", "最大循环"),
+            ("target_window", "目标窗口"),
+        )
+        for index, (name, label) in enumerate(fields):
+            row, pair = divmod(index, 2)
+            base_column = pair * 2
+            ttk.Label(frame, text=label).grid(row=row, column=base_column, sticky="w", padx=(2, 4), pady=2)
+            ttk.Entry(frame, textvariable=self.run_vars[name], width=20).grid(
+                row=row,
+                column=base_column + 1,
+                sticky="ew",
+                padx=(0, 8),
+                pady=2,
+            )
+        frame.columnconfigure(1, weight=1)
+        frame.columnconfigure(3, weight=1)
+
+        controls = ttk.Frame(frame)
+        controls.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(7, 1))
+        self.start_button = ttk.Button(controls, text="启动 Agent", command=self._start_agent)
+        self.start_button.pack(side="left")
+        self.run_status = tk.Label(
+            controls,
+            text=f"等待启动｜artifact: {self.artifact_dir}",
+            fg="#d1d5db",
+            bg="#111827",
+            anchor="w",
+            padx=8,
+        )
+        self.run_status.pack(side="left", fill="x", expand=True)
+
     def _poll(self) -> None:
         changed = False
         for event in self.reader.read_new():
@@ -382,7 +529,85 @@ class _DashboardWindow:
             changed = True
         if changed:
             self._refresh()
+        self._poll_agent_process()
         self.root.after(self.poll_ms, self._poll)
+
+    def _start_agent(self) -> None:
+        if self.agent_process is not None and self.agent_process.poll() is None:
+            self._set_run_status("Agent 已在运行，不能重复启动", error=True)
+            return
+        values = {name: variable.get() for name, variable in self.run_vars.items()}
+        try:
+            request = NativeRunRequest.from_strings(values)
+        except ValueError as exc:
+            self._set_run_status(f"参数错误：{exc}", error=True)
+            return
+        self._save_form_values(values)
+        frontend_dir = self.artifact_dir / "frontend"
+        frontend_dir.mkdir(parents=True, exist_ok=True)
+        safe_run_id = re.sub(r"[^a-zA-Z0-9_.-]", "_", request.run_id)
+        self.agent_log_path = frontend_dir / f"{safe_run_id}.log"
+        self.agent_log = self.agent_log_path.open("a", encoding="utf-8")
+        command = [sys.executable, "-m", "smartlab_xrd.cli", *request.cli_args(self.artifact_dir)]
+        creationflags = 0x08000000 if os.name == "nt" else 0
+        try:
+            self.agent_process = subprocess.Popen(
+                command,
+                cwd=str(Path.cwd()),
+                stdout=self.agent_log,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            self.agent_log.close()
+            self.agent_log = None
+            self._set_run_status(f"启动失败：{exc}", error=True)
+            return
+        self.start_button.configure(state="disabled")
+        self._set_run_status(f"Agent 运行中 · PID={self.agent_process.pid}")
+
+    def _poll_agent_process(self) -> None:
+        if self.agent_process is None:
+            return
+        exit_code = self.agent_process.poll()
+        if exit_code is None:
+            return
+        if self.agent_log is not None:
+            self.agent_log.close()
+            self.agent_log = None
+        log_hint = f" · log={self.agent_log_path}" if self.agent_log_path else ""
+        if exit_code == 0:
+            self._set_run_status(f"Agent 已结束 · exit=0{log_hint}")
+        else:
+            self._set_run_status(f"Agent 异常结束 · exit={exit_code}{log_hint}", error=True)
+        self.agent_process = None
+        self.start_button.configure(state="normal")
+
+    def _set_run_status(self, text: str, *, error: bool = False) -> None:
+        self.run_status.configure(text=text, fg="#fca5a5" if error else "#86efac")
+
+    def _load_form_values(self) -> dict[str, Any]:
+        path = self.artifact_dir / "frontend" / "last_run.json"
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def _save_form_values(self, values: dict[str, str]) -> None:
+        path = self.artifact_dir / "frontend" / "last_run.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(values, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _close(self) -> None:
+        if self.agent_process is not None and self.agent_process.poll() is None:
+            self._set_run_status("Agent 正在控制仪器；为避免不确定状态，运行结束前不能关闭前端", error=True)
+            self.root.bell()
+            return
+        if self.agent_log is not None:
+            self.agent_log.close()
+            self.agent_log = None
+        self.root.destroy()
 
     def _append_entry(self, entry: TimelineEntry) -> None:
         children = self.tree.get_children()

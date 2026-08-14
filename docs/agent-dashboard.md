@@ -1,12 +1,12 @@
-# Agent 实时监视 GUI
+# Agent 运行控制台与实时监视 GUI
 
-项目提供只读的 Tkinter 监视器，用于展示 `native-run` 的状态机、Qwen 视觉识别、
-UI 动作和后置条件验证。监视器只读取 artifact，不发送鼠标或键盘输入，也不改变
-Agent 状态。
+项目提供统一的 Tkinter 前端：填写运行参数并启动 `native-run`，同时展示状态机、
+Qwen 视觉识别、UI 动作和后置条件验证。前端自身不直接发送鼠标或键盘输入；所有
+仪器操作仍由独立的 Agent 子进程通过 RuntimeV2 安全执行。
 
 ## 启动
 
-先在一个终端启动监视器：
+在终端启动控制台：
 
 ```powershell
 python -m smartlab_xrd.cli agent-dashboard `
@@ -14,7 +14,12 @@ python -m smartlab_xrd.cli agent-dashboard `
   --geometry auto
 ```
 
-再在另一个终端使用同一个 `--artifact-dir` 运行 Agent：
+在窗口上方填写 Run ID、预约号、项目号、样品号、元素、可选晶系、粗扫参数、最大
+循环数和目标窗口，然后点击“启动 Agent”。参数会保存到
+`<artifact-dir>/frontend/last_run.json`，子进程日志写到
+`<artifact-dir>/frontend/<run-id>.log`。
+
+也可以保留原来的双终端方式，在另一个终端使用同一个 `--artifact-dir` 运行 Agent：
 
 ```powershell
 python -m smartlab_xrd.cli native-run `
@@ -48,8 +53,14 @@ python -m smartlab_xrd.cli native-run `
 监视器可以在 Agent 启动前打开，也可以在运行中或运行结束后打开；它会从
 `events.jsonl` 开始回放已有记录，再继续跟踪新增事件。
 
-## 仪器主机安全边界
+## 并行使用其他应用与安全边界
 
-SmartLab 控制器会拒绝目标窗口被其他窗口遮挡。监视 GUI 因此应放在第二显示器、
-SmartLab 窗口之外，或者在另一台通过共享 artifact 的监控电脑上运行。不要把 GUI
-覆盖在 SmartLab Studio 上；监视器不会自动降低 RuntimeV2 的遮挡保护。
+控制台应放在第二显示器或 SmartLab 窗口之外，不要覆盖 SmartLab Studio。RuntimeV2
+在截图或执行原生输入前会短暂借用 SmartLab 前台焦点，完成后恢复用户此前使用的
+窗口；若用户在动作稳定等待期间切换应用，则恢复到最新窗口。Qwen 推理、网络请求和
+扫描等待期间可以正常操作其他应用。
+
+原生鼠标/键盘输入发生的短暂时刻仍会把 SmartLab 切到前台，这是防止输入落入其他
+应用所必需的安全边界。RuntimeV2 不会因为用户切换窗口而直接放宽前台校验；无法
+取得 SmartLab 前台焦点时会停止当前动作。建议避免在界面显示“正在执行 UI 动作”的
+瞬间连续输入文字，其余阶段不受影响。

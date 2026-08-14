@@ -58,3 +58,22 @@ def test_native_target_preflight_rejects_a_terminal_or_occluded_target():
 
     with pytest.raises(RuntimeError, match="not foreground"):
         _prepare_native_target(runtime, probe, "SmartLab Studio")
+
+
+def test_native_target_preflight_does_not_permanently_focus_before_runtime_observation():
+    observation = Observation(
+        frame_id="frame_1",
+        image="frame.png",
+        capture_rect_px=(0, 0, 100, 100),
+        window_handle=1,
+        window_rect_px=(0, 0, 100, 100),
+        dpi=96,
+        foreground=True,
+        occlusion_ratio=0.0,
+        target="SmartLab Studio",
+    )
+    runtime = SimpleNamespace(observe=lambda target: observation)
+    probe = UIAutomationProbe()
+    probe.focus = lambda target: (_ for _ in ()).throw(AssertionError("preflight must use the runtime focus lease"))
+
+    _prepare_native_target(runtime, probe, "SmartLab Studio")

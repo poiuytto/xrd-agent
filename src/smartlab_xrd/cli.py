@@ -352,8 +352,7 @@ def _wait_for_xtalyst_job(xtalyst, job_id: str, args) -> AnalysisResult:
 
 
 def _prepare_native_target(runtime: RuntimeV2, uia: UIAutomationProbe, target_window: str) -> None:
-    """Focus and validate the native target before sending a Qwen screenshot."""
-    uia.focus(target_window)
+    """Validate the native target using RuntimeV2's temporary focus lease."""
     observation = runtime.observe(target_window)
     if not observation.foreground:
         detail = uia.error or "the target window is not foreground"
@@ -443,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("--ui-max-steps", type=int, default=30)
     run_parser.add_argument("--progress", choices=("text", "jsonl", "none"), default="text")
     run_parser.add_argument("--ui-settle-delay", type=float, default=0.8)
-    dashboard_parser = sub.add_parser("agent-dashboard", help="show a read-only live GUI for agent events and Qwen screenshots")
+    dashboard_parser = sub.add_parser("agent-dashboard", help="launch and monitor a native run from one live GUI")
     dashboard_parser.add_argument("--artifact-dir", type=Path, default=Path(".artifacts"))
     dashboard_parser.add_argument("--poll-ms", type=int, default=300)
     dashboard_parser.add_argument("--geometry", default="auto", help="window geometry; default auto selects and centers on a secondary monitor")

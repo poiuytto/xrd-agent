@@ -9,7 +9,7 @@ from ..domain.errors import SafetyViolation, StaleActionError
 from ..domain.models import ActionCommand, ActionReceipt, Observation
 from .capture import CaptureProvider
 from .leases import ActionLease
-from .windows import WindowProvider
+from .windows import WindowFocusManager, WindowProvider
 
 
 class RuntimeBackend:
@@ -28,7 +28,7 @@ class DryRunBackend(RuntimeBackend):
 
 
 class RuntimeV2:
-    def __init__(self, capture: CaptureProvider, windows: WindowProvider, backend: RuntimeBackend | None = None, *, allowed_region: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0), max_occlusion: float = 0.0, default_target: str = "smartlab", post_action_delay: float = 0.0, focus_target: Callable[[str], bool] | None = None) -> None:
+    def __init__(self, capture: CaptureProvider, windows: WindowProvider, backend: RuntimeBackend | None = None, *, allowed_region: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0), max_occlusion: float = 0.0, default_target: str = "smartlab", post_action_delay: float = 0.0, focus_target: Callable[[str], bool] | None = None, focus_manager: WindowFocusManager | None = None) -> None:
         self.capture = capture
         self.windows = windows
         self.backend = backend or DryRunBackend()
@@ -39,6 +39,7 @@ class RuntimeV2:
             raise ValueError("post_action_delay must be non-negative")
         self.post_action_delay = post_action_delay
         self.focus_target = focus_target
+        self.focus_manager = focus_manager
         self.lease = ActionLease()
         self._receipts: dict[str, ActionReceipt] = {}
         self._lock = threading.Lock()
@@ -47,8 +48,15 @@ class RuntimeV2:
     def observe(self, target: str | None = None) -> Observation:
         if target is None:
             target = self._current_observation.target if self._current_observation is not None else self.default_target
-        self._current_observation = self.capture.observe(target)
-        return self._current_observation
+        focus_lease = self.focus_manager.borrow(target) if self.focus_manager is not None else None
+        try:
+            if focus_lease is not None:
+                focus_lease.ensure()
+            self._current_observation = self.capture.observe(target)
+            return self._current_observation
+        finally:
+            if focus_lease is not None:
+                focus_lease.restore()
 
     def dispatch(self, command: ActionCommand) -> ActionReceipt:
         with self._lock:
@@ -59,43 +67,56 @@ class RuntimeV2:
                 return ActionReceipt(**{**existing.to_dict(), "status": "duplicate"})
         with self.lease.acquire():
             before = self._current_observation or self.observe()
-            live_window = self.windows.locate(before.target)
-            if not live_window.foreground and self.focus_target is not None:
-                try:
-                    if self.focus_target(before.target):
-                        live_window = self.windows.locate(before.target)
-                except Exception:
-                    pass
-            if (live_window.handle, live_window.rect_px) != (before.window_handle, before.window_rect_px):
-                raise StaleActionError(f"target window {before.target!r} moved or resized since the planning frame")
-            if not live_window.foreground:
-                raise SafetyViolation(f"target window {before.target!r} lost foreground status after observation")
-            if live_window.occlusion_ratio > self.max_occlusion:
-                raise SafetyViolation("SmartLab became occluded after observation")
-            if not before.foreground or before.occlusion_ratio != live_window.occlusion_ratio or before.window_title != live_window.title:
-                before = replace(
-                    before,
-                    foreground=live_window.foreground,
-                    occlusion_ratio=live_window.occlusion_ratio,
-                    window_title=live_window.title,
+            focus_lease = self.focus_manager.borrow(before.target) if self.focus_manager is not None else None
+            try:
+                if focus_lease is not None:
+                    focus_lease.ensure()
+                live_window = self.windows.locate(before.target)
+                if not live_window.foreground and self.focus_target is not None:
+                    try:
+                        if self.focus_target(before.target):
+                            live_window = self.windows.locate(before.target)
+                    except Exception:
+                        pass
+                if (live_window.handle, live_window.rect_px) != (before.window_handle, before.window_rect_px):
+                    raise StaleActionError(f"target window {before.target!r} moved or resized since the planning frame")
+                if not live_window.foreground:
+                    raise SafetyViolation(f"target window {before.target!r} could not acquire foreground status for input")
+                if live_window.occlusion_ratio > self.max_occlusion:
+                    raise SafetyViolation("SmartLab became occluded after observation")
+                if not before.foreground or before.occlusion_ratio != live_window.occlusion_ratio or before.window_title != live_window.title:
+                    before = replace(
+                        before,
+                        foreground=live_window.foreground,
+                        occlusion_ratio=live_window.occlusion_ratio,
+                        window_title=live_window.title,
+                    )
+                self._validate(command, before)
+                point_px = self._to_screen_point(command.point, before)
+                self.backend.execute(command, point_px)
+                if self.post_action_delay:
+                    time.sleep(self.post_action_delay)
+                if focus_lease is not None:
+                    # The user may have selected another application while the UI
+                    # was settling. Borrow SmartLab again only for the evidence frame;
+                    # the lease remembers and restores the user's latest window.
+                    focus_lease.ensure()
+                after = self.capture.observe(before.target)
+                self._current_observation = after
+                receipt = ActionReceipt(
+                    action_id=command.action_id,
+                    status="ok",
+                    before_frame_id=before.frame_id,
+                    after_frame_id=after.frame_id,
+                    actual_point_px=point_px,
+                    evidence={"before": before.to_dict(), "after": after.to_dict(), "command": command.to_dict()},
                 )
-            self._validate(command, before)
-            point_px = self._to_screen_point(command.point, before)
-            self.backend.execute(command, point_px)
-            if self.post_action_delay:
-                time.sleep(self.post_action_delay)
-            after = self.observe()
-            receipt = ActionReceipt(
-                action_id=command.action_id,
-                status="ok",
-                before_frame_id=before.frame_id,
-                after_frame_id=after.frame_id,
-                actual_point_px=point_px,
-                evidence={"before": before.to_dict(), "after": after.to_dict(), "command": command.to_dict()},
-            )
-            with self._lock:
-                self._receipts[command.action_id] = receipt
-            return receipt
+                with self._lock:
+                    self._receipts[command.action_id] = receipt
+                return receipt
+            finally:
+                if focus_lease is not None:
+                    focus_lease.restore()
 
     def _validate(self, command: ActionCommand, observation: Observation) -> None:
         if command.expected_frame_id != observation.frame_id:

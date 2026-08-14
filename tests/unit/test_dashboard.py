@@ -5,6 +5,7 @@ from smartlab_xrd.dashboard import (
     DashboardModel,
     EventTailReader,
     MonitorBounds,
+    NativeRunRequest,
     choose_dashboard_placement,
     dashboard_min_size,
     resolve_image_path,
@@ -144,3 +145,70 @@ def test_agent_dashboard_cli_defaults_to_auto_geometry(tmp_path: Path, monkeypat
     assert cli.main(["agent-dashboard", "--artifact-dir", str(tmp_path)]) == 0
 
     assert calls == [(tmp_path, {"poll_ms": 300, "geometry": "auto"})]
+
+
+def test_native_run_request_builds_the_frontend_subprocess_arguments(tmp_path: Path):
+    request = NativeRunRequest.from_strings({
+        "run_id": "run_S01_001",
+        "appointment_no": "A01",
+        "project_no": "P01",
+        "sample_no": "S01",
+        "elements": "Si",
+        "crystal_system": "cubic",
+        "target_window": "SmartLab Studio",
+        "coarse_start": "5",
+        "coarse_stop": "120",
+        "coarse_step": "0.01",
+        "coarse_speed": "20",
+        "max_cycles": "2",
+    })
+
+    assert request.cli_args(tmp_path) == [
+        "native-run",
+        "--run-id", "run_S01_001",
+        "--appointment-no", "A01",
+        "--project-no", "P01",
+        "--sample-no", "S01",
+        "--elements", "Si",
+        "--crystal-system", "cubic",
+        "--target-window", "SmartLab Studio",
+        "--coarse-start", "5.0",
+        "--coarse-stop", "120.0",
+        "--coarse-step", "0.01",
+        "--coarse-speed", "20.0",
+        "--max-cycles", "2",
+        "--artifact-dir", str(tmp_path.resolve()),
+        "--progress", "none",
+    ]
+
+
+def test_native_run_request_rejects_incomplete_ids_and_invalid_scan_ranges():
+    values = {
+        "run_id": "",
+        "appointment_no": "A01",
+        "project_no": "P01",
+        "sample_no": "S01",
+        "elements": "Si",
+        "crystal_system": "",
+        "target_window": "SmartLab Studio",
+        "coarse_start": "120",
+        "coarse_stop": "5",
+        "coarse_step": "0.01",
+        "coarse_speed": "20",
+        "max_cycles": "1",
+    }
+
+    try:
+        NativeRunRequest.from_strings(values)
+    except ValueError as exc:
+        assert "run_id" in str(exc)
+    else:
+        raise AssertionError("missing run_id should be rejected")
+
+    values["run_id"] = "run-1"
+    try:
+        NativeRunRequest.from_strings(values)
+    except ValueError as exc:
+        assert "coarse_stop" in str(exc)
+    else:
+        raise AssertionError("reversed scan range should be rejected")

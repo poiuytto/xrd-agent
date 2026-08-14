@@ -1,10 +1,11 @@
 # smartlab-xrd-agent
 
-## Agent 实时监视 GUI
+## Agent 运行控制台与实时监视 GUI
 
-使用 `python -m smartlab_xrd.cli agent-dashboard --artifact-dir .\artifacts --geometry auto` 可以打开只读
-监视界面，实时查看状态机、Agent/Qwen 调用、UI 动作验证以及 LLM 当前识别的 SmartLab
-截图。仪器主机上应将界面放在第二显示器或 SmartLab 窗口之外。完整说明见
+使用 `python -m smartlab_xrd.cli agent-dashboard --artifact-dir .\artifacts --geometry auto` 可以打开统一
+控制台：填写样品与粗扫参数后直接启动 `native-run`，并实时查看状态机、Agent/Qwen 调用、
+UI 动作验证以及 LLM 当前识别的 SmartLab 截图。仪器主机上应将界面放在第二显示器或
+SmartLab 窗口之外。完整说明见
 [`docs/agent-dashboard.md`](docs/agent-dashboard.md)。
 
 ## 本机真实 Qwen + SmartLab UI 闭环
@@ -51,7 +52,7 @@ python -m smartlab_xrd.cli native-run ... --progress none
 
 真实 Windows UI 动作后的默认稳定等待时间为 0.8 秒，可通过 `--ui-settle-delay 1.5` 调整。
 
-`native-goal` / `native-run` 执行动作前会尝试通过 UIA 将目标窗口置于前台，并拒绝终端遮挡或非前台状态；如果聚焦失败，请检查 `--target-window` 与 `native-check` 输出后再重试。
+`native-goal` / `native-run` 截图或执行原生输入时会短暂借用 SmartLab 的前台焦点，完成后恢复用户此前（或动作等待期间最新）使用的窗口。因此 Qwen 推理、Xtalyst 请求和扫描等待期间可以操作其他应用。鼠标/键盘动作本身仍要求 SmartLab 在前台；若系统拒绝聚焦，RuntimeV2 会停止而不会把输入发送给其他应用。此时请检查 `--target-window` 与 `native-check` 输出后再重试。
 
 独立的新版本 SmartLab XRD agent。项目围绕明确的 seam 组织：Qwen 只观察和提议，GUI Runtime v2 只负责窗口锚定输入，Safety Kernel 负责确定性审批，Orchestrator 只管理状态和结果。
 

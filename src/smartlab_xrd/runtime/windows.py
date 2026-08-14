@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import time
 from ctypes import wintypes
 from dataclasses import dataclass
 
@@ -34,6 +35,21 @@ class WindowProvider:
     """Small seam for native window enumeration; production adapters can use Win32/UIA."""
 
     def locate(self, target: str) -> WindowSnapshot:
+        raise NotImplementedError
+
+
+class FocusLease:
+    """Temporarily foreground a target while preserving the user's active window."""
+
+    def ensure(self) -> bool:
+        raise NotImplementedError
+
+    def restore(self) -> None:
+        raise NotImplementedError
+
+
+class WindowFocusManager:
+    def borrow(self, target: str) -> FocusLease:
         raise NotImplementedError
 
 
@@ -196,6 +212,111 @@ class Win32WindowProvider(WindowProvider):
                 covered += max(0, min(right, other[2]) - max(left, other[0])) * max(0, min(bottom, other[3]) - max(top, other[1]))
             above = self.user32.GetWindow(above, self.GW_HWNDPREV)
         return _normalize_occlusion_ratio(covered / area)
+
+
+class _Win32FocusLease(FocusLease):
+    def __init__(self, manager: "Win32FocusManager", target: str, restore_handle: int) -> None:
+        self.manager = manager
+        self.target = target
+        self.restore_handle = restore_handle
+
+    def ensure(self) -> bool:
+        if self.manager.target_is_foreground(self.target):
+            return True
+        current = self.manager.foreground_handle()
+        if current:
+            # If the user changes applications during SmartLab's settle delay,
+            # restore this latest window instead of the one active at lease start.
+            self.restore_handle = current
+        return self.manager.activate_target(self.target)
+
+    def restore(self) -> None:
+        if not self.restore_handle or not self.manager.target_is_foreground(self.target):
+            return
+        self.manager.activate_handle(self.restore_handle)
+
+
+class Win32FocusManager(WindowFocusManager):
+    """Borrow foreground focus for native input/capture, then give it back."""
+
+    SW_RESTORE = 9
+
+    def __init__(self, provider: Win32WindowProvider, *, focus_target=None) -> None:
+        self.provider = provider
+        self.user32 = provider.user32
+        self.focus_target = focus_target
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.user32.IsWindow.argtypes = [wintypes.HWND]
+        self.user32.IsWindow.restype = wintypes.BOOL
+        self.user32.IsIconic.argtypes = [wintypes.HWND]
+        self.user32.IsIconic.restype = wintypes.BOOL
+        self.user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.user32.ShowWindow.restype = wintypes.BOOL
+        self.user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        self.user32.SetForegroundWindow.restype = wintypes.BOOL
+        self.user32.BringWindowToTop.argtypes = [wintypes.HWND]
+        self.user32.BringWindowToTop.restype = wintypes.BOOL
+        self.user32.SetActiveWindow.argtypes = [wintypes.HWND]
+        self.user32.SetActiveWindow.restype = wintypes.HWND
+        self.user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        self.user32.AttachThreadInput.restype = wintypes.BOOL
+        self.kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+    def borrow(self, target: str) -> FocusLease:
+        return _Win32FocusLease(self, target, self.foreground_handle())
+
+    def foreground_handle(self) -> int:
+        return int(self.user32.GetForegroundWindow() or 0)
+
+    def target_is_foreground(self, target: str) -> bool:
+        try:
+            return self.provider.locate(target).foreground
+        except Exception:
+            return False
+
+    def activate_target(self, target: str) -> bool:
+        try:
+            snapshot = self.provider.locate(target)
+        except Exception:
+            return False
+        if snapshot.foreground:
+            return True
+        if self.focus_target is not None:
+            try:
+                if self.focus_target(target) and self.target_is_foreground(target):
+                    return True
+            except Exception:
+                pass
+        if snapshot.handle is None:
+            return False
+        self.activate_handle(snapshot.handle)
+        for _attempt in range(4):
+            if self.target_is_foreground(target):
+                return True
+            time.sleep(0.025)
+        return False
+
+    def activate_handle(self, handle: int) -> bool:
+        if not handle or not self.user32.IsWindow(handle):
+            return False
+        foreground = self.foreground_handle()
+        current_thread = int(self.kernel32.GetCurrentThreadId())
+        foreground_thread = int(self.user32.GetWindowThreadProcessId(foreground, None)) if foreground else 0
+        target_thread = int(self.user32.GetWindowThreadProcessId(handle, None))
+        attached: list[int] = []
+        try:
+            for thread_id in {foreground_thread, target_thread}:
+                if thread_id and thread_id != current_thread and self.user32.AttachThreadInput(current_thread, thread_id, True):
+                    attached.append(thread_id)
+            if self.user32.IsIconic(handle):
+                self.user32.ShowWindow(handle, self.SW_RESTORE)
+            self.user32.BringWindowToTop(handle)
+            self.user32.SetActiveWindow(handle)
+            self.user32.SetForegroundWindow(handle)
+            return self.foreground_handle() == handle
+        finally:
+            for thread_id in reversed(attached):
+                self.user32.AttachThreadInput(current_thread, thread_id, False)
 
 
 class Win32WindowTransformController:

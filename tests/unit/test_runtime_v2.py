@@ -122,3 +122,116 @@ def test_runtime_recovers_focus_loss_before_dispatching(tmp_path: Path):
     receipt = runtime_v2.dispatch(ActionCommand("run", "focus-recovery", observation.frame_id, "click", Point("frame_norm", 0.5, 0.5)))
 
     assert receipt.status == "ok"
+
+
+def test_observe_temporarily_borrows_target_focus_and_restores_user_window(tmp_path: Path):
+    class FocusAwareWindow(WindowProvider):
+        active = False
+
+        def locate(self, target):
+            return WindowSnapshot(
+                1,
+                (0, 0, 100, 100),
+                foreground=self.active,
+                occlusion_ratio=0.0 if self.active else 1.0,
+            )
+
+    class Lease:
+        def __init__(self, windows):
+            self.windows = windows
+            self.ensure_calls = 0
+            self.restored = False
+
+        def ensure(self):
+            self.ensure_calls += 1
+            self.windows.active = True
+            return True
+
+        def restore(self):
+            self.restored = True
+            self.windows.active = False
+
+    class FocusManager:
+        def __init__(self, windows):
+            self.windows = windows
+            self.leases = []
+
+        def borrow(self, target):
+            lease = Lease(self.windows)
+            self.leases.append((target, lease))
+            return lease
+
+    windows = FocusAwareWindow()
+    manager = FocusManager(windows)
+    runtime_v2 = RuntimeV2(CaptureProvider(tmp_path, windows), windows, focus_manager=manager)
+
+    observation = runtime_v2.observe("SmartLab Studio")
+
+    assert observation.foreground is True
+    assert observation.occlusion_ratio == 0.0
+    assert windows.active is False
+    assert manager.leases[0][0] == "SmartLab Studio"
+    assert manager.leases[0][1].ensure_calls == 1
+    assert manager.leases[0][1].restored is True
+
+
+def test_dispatch_reacquires_focus_for_verification_then_restores_latest_user_window(tmp_path: Path, monkeypatch):
+    class FocusAwareWindow(WindowProvider):
+        active = False
+
+        def locate(self, target):
+            return WindowSnapshot(
+                1,
+                (0, 0, 100, 100),
+                foreground=self.active,
+                occlusion_ratio=0.0 if self.active else 1.0,
+            )
+
+    class Lease:
+        def __init__(self, windows):
+            self.windows = windows
+            self.ensure_calls = 0
+            self.restored = False
+
+        def ensure(self):
+            self.ensure_calls += 1
+            self.windows.active = True
+            return True
+
+        def restore(self):
+            self.restored = True
+            self.windows.active = False
+
+    class FocusManager:
+        def __init__(self, windows):
+            self.windows = windows
+            self.leases = []
+
+        def borrow(self, target):
+            lease = Lease(self.windows)
+            self.leases.append(lease)
+            return lease
+
+    windows = FocusAwareWindow()
+    manager = FocusManager(windows)
+    runtime_v2 = RuntimeV2(
+        CaptureProvider(tmp_path, windows),
+        windows,
+        post_action_delay=0.25,
+        focus_manager=manager,
+    )
+    observation = runtime_v2.observe()
+    manager.leases.clear()
+
+    # Simulate the user selecting another application while SmartLab is settling.
+    monkeypatch.setattr("smartlab_xrd.runtime.executor.time.sleep", lambda _delay: setattr(windows, "active", False))
+    receipt = runtime_v2.dispatch(
+        ActionCommand("run", "borrow-focus", observation.frame_id, "click", Point("frame_norm", 0.5, 0.5))
+    )
+
+    assert receipt.status == "ok"
+    assert receipt.evidence["after"]["foreground"] is True
+    assert len(manager.leases) == 1
+    assert manager.leases[0].ensure_calls == 2
+    assert manager.leases[0].restored is True
+    assert windows.active is False
