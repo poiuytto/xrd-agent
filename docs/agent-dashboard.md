@@ -19,6 +19,9 @@ python -m smartlab_xrd.cli agent-dashboard `
 `<artifact-dir>/frontend/last_run.json`，子进程日志写到
 `<artifact-dir>/frontend/<run-id>.log`。
 
+主界面只保留日常样品与扫描参数；endpoint/model、超时、重试、代理和 UI 调试参数属于
+高级诊断项，仍通过 `native-run` CLI 设置，避免上机操作界面被低频选项淹没。
+
 也可以保留原来的双终端方式，在另一个终端使用同一个 `--artifact-dir` 运行 Agent：
 
 ```powershell
@@ -62,5 +65,7 @@ python -m smartlab_xrd.cli native-run `
 
 原生鼠标/键盘输入发生的短暂时刻仍会把 SmartLab 切到前台，这是防止输入落入其他
 应用所必需的安全边界。RuntimeV2 不会因为用户切换窗口而直接放宽前台校验；无法
-取得 SmartLab 前台焦点时会停止当前动作。建议避免在界面显示“正在执行 UI 动作”的
-瞬间连续输入文字，其余阶段不受影响。
+取得 SmartLab 前台焦点时会停止当前动作。输入后端会在批量 `SendInput` 前最后一次
+核对窗口句柄、位置、前台和遮挡状态，并把一段文本或组合键作为单个系统调用发送，
+缩短检查与输入之间的竞态窗口。建议避免在界面显示“正在执行 UI 动作”的瞬间连续
+输入文字，其余阶段不受影响。

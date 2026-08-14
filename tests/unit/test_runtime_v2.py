@@ -140,7 +140,7 @@ def test_observe_temporarily_borrows_target_focus_and_restores_user_window(tmp_p
         def __init__(self, windows):
             self.windows = windows
             self.ensure_calls = 0
-            self.restored = False
+            self.restore_calls = 0
 
         def ensure(self):
             self.ensure_calls += 1
@@ -148,7 +148,7 @@ def test_observe_temporarily_borrows_target_focus_and_restores_user_window(tmp_p
             return True
 
         def restore(self):
-            self.restored = True
+            self.restore_calls += 1
             self.windows.active = False
 
     class FocusManager:
@@ -172,7 +172,7 @@ def test_observe_temporarily_borrows_target_focus_and_restores_user_window(tmp_p
     assert windows.active is False
     assert manager.leases[0][0] == "SmartLab Studio"
     assert manager.leases[0][1].ensure_calls == 1
-    assert manager.leases[0][1].restored is True
+    assert manager.leases[0][1].restore_calls == 1
 
 
 def test_dispatch_reacquires_focus_for_verification_then_restores_latest_user_window(tmp_path: Path, monkeypatch):
@@ -191,7 +191,7 @@ def test_dispatch_reacquires_focus_for_verification_then_restores_latest_user_wi
         def __init__(self, windows):
             self.windows = windows
             self.ensure_calls = 0
-            self.restored = False
+            self.restore_calls = 0
 
         def ensure(self):
             self.ensure_calls += 1
@@ -199,7 +199,7 @@ def test_dispatch_reacquires_focus_for_verification_then_restores_latest_user_wi
             return True
 
         def restore(self):
-            self.restored = True
+            self.restore_calls += 1
             self.windows.active = False
 
     class FocusManager:
@@ -224,7 +224,10 @@ def test_dispatch_reacquires_focus_for_verification_then_restores_latest_user_wi
     manager.leases.clear()
 
     # Simulate the user selecting another application while SmartLab is settling.
-    monkeypatch.setattr("smartlab_xrd.runtime.executor.time.sleep", lambda _delay: setattr(windows, "active", False))
+    def settle(_delay):
+        assert windows.active is False
+
+    monkeypatch.setattr("smartlab_xrd.runtime.executor.time.sleep", settle)
     receipt = runtime_v2.dispatch(
         ActionCommand("run", "borrow-focus", observation.frame_id, "click", Point("frame_norm", 0.5, 0.5))
     )
@@ -232,6 +235,62 @@ def test_dispatch_reacquires_focus_for_verification_then_restores_latest_user_wi
     assert receipt.status == "ok"
     assert receipt.evidence["after"]["foreground"] is True
     assert len(manager.leases) == 1
-    assert manager.leases[0].ensure_calls == 2
-    assert manager.leases[0].restored is True
+    assert manager.leases[0].ensure_calls == 3
+    assert manager.leases[0].restore_calls == 2
     assert windows.active is False
+
+
+def test_dispatch_rejects_failed_focus_reacquisition_for_evidence(tmp_path: Path):
+    class Windows(WindowProvider):
+        active = False
+
+        def locate(self, target):
+            return WindowSnapshot(1, (0, 0, 100, 100), foreground=self.active, occlusion_ratio=0.0 if self.active else 1.0)
+
+    class Lease:
+        ensure_calls = 0
+
+        def ensure(self):
+            self.ensure_calls += 1
+            windows.active = self.ensure_calls < 3
+            return windows.active
+
+        def restore(self):
+            windows.active = False
+
+    class Manager:
+        def borrow(self, target):
+            return Lease()
+
+    windows = Windows()
+    runtime_v2 = RuntimeV2(CaptureProvider(tmp_path, windows), windows, focus_manager=Manager())
+    observation = runtime_v2.observe()
+    # Dispatch focus and the send-time guard succeed; evidence reacquisition fails.
+    with pytest.raises(SafetyViolation, match="evidence capture"):
+        runtime_v2.dispatch(ActionCommand("run", "failed-evidence-focus", observation.frame_id, "click", Point("frame_norm", 0.5, 0.5)))
+
+
+def test_dispatch_backend_guard_refuses_input_if_target_focus_is_lost_at_send_time(tmp_path: Path):
+    class Lease:
+        calls = 0
+
+        def ensure(self):
+            self.calls += 1
+            return self.calls < 2
+
+        def restore(self):
+            pass
+
+    class Manager:
+        def borrow(self, target):
+            return Lease()
+
+    windows = StaticWindowProvider(WindowSnapshot(1, (0, 0, 100, 100)))
+    backend = DryRunBackend()
+    runtime_v2 = RuntimeV2(CaptureProvider(tmp_path, windows), windows, backend, focus_manager=Manager())
+    observation = runtime_v2.observe()
+
+    with pytest.raises(SafetyViolation, match="immediately before input"):
+        runtime_v2.dispatch(ActionCommand("run", "guard-failed", observation.frame_id, "click", Point("frame_norm", 0.5, 0.5)))
+
+    assert backend.commands == []

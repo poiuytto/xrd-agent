@@ -15,7 +15,7 @@ from .windows import WindowFocusManager, WindowProvider
 class RuntimeBackend:
     """Input seam. A real Windows backend can implement click/type/key events here."""
 
-    def execute(self, command: ActionCommand, point_px: tuple[int, int] | None) -> None:
+    def execute(self, command: ActionCommand, point_px: tuple[int, int] | None, *, guard: Callable[[], None] | None = None) -> None:
         raise NotImplementedError
 
 
@@ -23,7 +23,9 @@ class DryRunBackend(RuntimeBackend):
     def __init__(self) -> None:
         self.commands: list[dict[str, Any]] = []
 
-    def execute(self, command: ActionCommand, point_px: tuple[int, int] | None) -> None:
+    def execute(self, command: ActionCommand, point_px: tuple[int, int] | None, *, guard: Callable[[], None] | None = None) -> None:
+        if guard is not None:
+            guard()
         self.commands.append({"action_id": command.action_id, "type": command.type, "point_px": point_px, "payload": command.payload})
 
 
@@ -93,15 +95,44 @@ class RuntimeV2:
                     )
                 self._validate(command, before)
                 point_px = self._to_screen_point(command.point, before)
-                self.backend.execute(command, point_px)
+
+                def guard_input() -> None:
+                    if focus_lease is not None and not focus_lease.ensure():
+                        raise SafetyViolation(
+                            f"target window {before.target!r} could not acquire foreground status immediately before input"
+                        )
+                    guarded_window = self.windows.locate(before.target)
+                    if (guarded_window.handle, guarded_window.rect_px) != (before.window_handle, before.window_rect_px):
+                        raise StaleActionError(
+                            f"target window {before.target!r} moved or resized immediately before input"
+                        )
+                    if not guarded_window.foreground or guarded_window.occlusion_ratio > self.max_occlusion:
+                        raise SafetyViolation(
+                            f"target window {before.target!r} lost safe foreground status immediately before input"
+                        )
+
+                self.backend.execute(command, point_px, guard=guard_input)
+                if focus_lease is not None:
+                    # The input is complete. Return focus while SmartLab settles,
+                    # then borrow it again only for the evidence frame.
+                    focus_lease.restore()
                 if self.post_action_delay:
                     time.sleep(self.post_action_delay)
                 if focus_lease is not None:
-                    # The user may have selected another application while the UI
-                    # was settling. Borrow SmartLab again only for the evidence frame;
-                    # the lease remembers and restores the user's latest window.
-                    focus_lease.ensure()
+                    if not focus_lease.ensure():
+                        raise SafetyViolation(
+                            f"target window {before.target!r} could not acquire foreground status for evidence capture"
+                        )
+                evidence_window = self.windows.locate(before.target)
+                if not evidence_window.foreground:
+                    raise SafetyViolation(
+                        f"target window {before.target!r} lost foreground status before evidence capture"
+                    )
+                if evidence_window.occlusion_ratio > self.max_occlusion:
+                    raise SafetyViolation("SmartLab became occluded before evidence capture")
                 after = self.capture.observe(before.target)
+                if not after.foreground or after.occlusion_ratio > self.max_occlusion:
+                    raise SafetyViolation("SmartLab evidence frame was not captured from a safe foreground state")
                 self._current_observation = after
                 receipt = ActionReceipt(
                     action_id=command.action_id,

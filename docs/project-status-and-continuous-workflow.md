@@ -75,8 +75,9 @@ SmartLab 窗口，保持前台且报告遮挡率为 0。基线和前两个随机
 4. 原生 `ScanMonitor` 已要求目标文件连续稳定，并等待 SmartLab 明确弹出
    `General Measurement completed` 后才点击该弹窗的 `OK`；`running` 和 `stopped`
    均不会推进状态机。连续运行仍需要补充文件可读取性、校验和及样品/阶段归属检查。
-5. 当前没有全局“仪器占用租约”。单进程内 RuntimeV2 可以串行动作，但还不能阻止两个
-   agent 进程同时控制同一台 SmartLab。
+5. `native-run` 已增加按目标窗口命名的 Windows 进程级“仪器占用租约”，可阻止同一
+   交互会话中的两个 Agent 进程同时控制 SmartLab。连续多样品调度仍需要在此基础上
+   增加批次级所有权、暂停和恢复语义。
 
 ## 3. 连续运行的领域模型
 

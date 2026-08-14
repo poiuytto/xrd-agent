@@ -310,10 +310,14 @@ class Win32FocusManager(WindowFocusManager):
                     attached.append(thread_id)
             if self.user32.IsIconic(handle):
                 self.user32.ShowWindow(handle, self.SW_RESTORE)
-            self.user32.BringWindowToTop(handle)
-            self.user32.SetActiveWindow(handle)
-            self.user32.SetForegroundWindow(handle)
-            return self.foreground_handle() == handle
+            for _attempt in range(4):
+                self.user32.BringWindowToTop(handle)
+                self.user32.SetActiveWindow(handle)
+                self.user32.SetForegroundWindow(handle)
+                if self.foreground_handle() == handle:
+                    return True
+                time.sleep(0.025)
+            return False
         finally:
             for thread_id in reversed(attached):
                 self.user32.AttachThreadInput(current_thread, thread_id, False)

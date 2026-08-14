@@ -20,6 +20,7 @@ from .orchestrator.checkpoints import CheckpointStore
 from .runtime.capture import CaptureProvider
 from .runtime.executor import DryRunBackend, RuntimeV2
 from .runtime.host import build_windows_runtime
+from .runtime.leases import InstrumentProcessLease
 from .runtime.ocr import RapidOCREngine
 from .runtime.uia import UIAutomationProbe
 from .qwen.client import DEFAULT_QWEN_ENDPOINT, DEFAULT_QWEN_MODEL, QwenClient, RecordingQwenClient
@@ -168,6 +169,11 @@ def native_goal(root: Path, target_window: str, endpoint: str, model: str, goal:
 
 
 def native_run(args) -> dict:
+    with InstrumentProcessLease(args.target_window).acquire():
+        return _native_run_locked(args)
+
+
+def _native_run_locked(args) -> dict:
     root = args.artifact_dir
     root.mkdir(parents=True, exist_ok=True)
     progress = ProgressReporter(args.progress)

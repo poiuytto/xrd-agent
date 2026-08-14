@@ -4,6 +4,7 @@ import ctypes
 import os
 import time
 from ctypes import wintypes
+from typing import Callable
 
 from ..domain.models import ActionCommand
 from .executor import RuntimeBackend
@@ -60,53 +61,66 @@ class WindowsInputBackend(RuntimeBackend):
         self.user32.SendInput.restype = wintypes.UINT
         self.inter_action_delay = inter_action_delay
 
-    def execute(self, command: ActionCommand, point_px: tuple[int, int] | None) -> None:
+    def execute(self, command: ActionCommand, point_px: tuple[int, int] | None, *, guard: Callable[[], None] | None = None) -> None:
         if command.type in {"click", "double_click"}:
             if point_px is None:
                 raise ValueError("click requires a pixel point")
-            self._click(point_px, double=command.type == "double_click")
+            self._click(point_px, double=command.type == "double_click", guard=guard)
         elif command.type == "type_text":
-            self._type_text(str(command.payload.get("text", "")))
+            self._type_text(str(command.payload.get("text", "")), guard=guard)
         elif command.type == "press":
-            self._press(str(command.payload["key"]))
+            self._press(str(command.payload["key"]), guard=guard)
         elif command.type == "hotkey":
-            self._hotkey([str(key) for key in command.payload["keys"]])
+            self._hotkey([str(key) for key in command.payload["keys"]], guard=guard)
         else:
             raise ValueError(f"unsupported Windows input action: {command.type}")
         time.sleep(self.inter_action_delay)
 
-    def _click(self, point: tuple[int, int], *, double: bool) -> None:
+    def _click(self, point: tuple[int, int], *, double: bool, guard: Callable[[], None] | None = None) -> None:
+        if guard is not None:
+            guard()
         if not self.user32.SetCursorPos(*point):
             raise ctypes.WinError(ctypes.get_last_error())
         count = 2 if double else 1
         for _ in range(count):
-            self._mouse(self.MOUSEEVENTF_LEFTDOWN)
-            self._mouse(self.MOUSEEVENTF_LEFTUP)
+            if guard is not None:
+                guard()
+            self._send_many([
+                self._mouse_value(self.MOUSEEVENTF_LEFTDOWN),
+                self._mouse_value(self.MOUSEEVENTF_LEFTUP),
+            ])
             if double:
                 time.sleep(0.08)
 
-    def _mouse(self, flags: int) -> None:
-        value = _INPUT(type=self.INPUT_MOUSE, mi=_MOUSEINPUT(0, 0, 0, flags, 0, 0))
-        self._send(value)
+    def _mouse_value(self, flags: int) -> _INPUT:
+        return _INPUT(type=self.INPUT_MOUSE, mi=_MOUSEINPUT(0, 0, 0, flags, 0, 0))
 
-    def _type_text(self, text: str) -> None:
+    def _type_text(self, text: str, *, guard: Callable[[], None] | None = None) -> None:
+        values = []
         for character in text:
-            self._key_unicode(ord(character), False)
-            self._key_unicode(ord(character), True)
+            values.append(self._key_unicode_value(ord(character), False))
+            values.append(self._key_unicode_value(ord(character), True))
+        if not values:
+            return
+        if guard is not None:
+            guard()
+        self._send_many(values)
 
-    def _press(self, key: str) -> None:
+    def _press(self, key: str, *, guard: Callable[[], None] | None = None) -> None:
         vk = self._virtual_key(key)
-        self._key_vk(vk, False)
-        self._key_vk(vk, True)
+        if guard is not None:
+            guard()
+        self._send_many([self._key_vk_value(vk, False), self._key_vk_value(vk, True)])
 
-    def _hotkey(self, keys: list[str]) -> None:
+    def _hotkey(self, keys: list[str], *, guard: Callable[[], None] | None = None) -> None:
         if not keys:
             raise ValueError("hotkey requires at least one key")
         virtual_keys = [self._virtual_key(key) for key in keys]
-        for vk in virtual_keys:
-            self._key_vk(vk, False)
-        for vk in reversed(virtual_keys):
-            self._key_vk(vk, True)
+        values = [self._key_vk_value(vk, False) for vk in virtual_keys]
+        values.extend(self._key_vk_value(vk, True) for vk in reversed(virtual_keys))
+        if guard is not None:
+            guard()
+        self._send_many(values)
 
     def _virtual_key(self, key: str) -> int:
         normalized = key.strip().casefold()
@@ -116,15 +130,18 @@ class WindowsInputBackend(RuntimeBackend):
             return ord(key.upper())
         raise ValueError(f"unsupported virtual key: {key}")
 
-    def _key_unicode(self, scan: int, key_up: bool) -> None:
+    def _key_unicode_value(self, scan: int, key_up: bool) -> _INPUT:
         flags = self.KEYEVENTF_UNICODE | (self.KEYEVENTF_KEYUP if key_up else 0)
-        self._send(_INPUT(type=self.INPUT_KEYBOARD, ki=_KEYBDINPUT(0, scan, flags, 0, 0)))
+        return _INPUT(type=self.INPUT_KEYBOARD, ki=_KEYBDINPUT(0, scan, flags, 0, 0))
 
-    def _key_vk(self, vk: int, key_up: bool) -> None:
+    def _key_vk_value(self, vk: int, key_up: bool) -> _INPUT:
         flags = self.KEYEVENTF_KEYUP if key_up else 0
-        self._send(_INPUT(type=self.INPUT_KEYBOARD, ki=_KEYBDINPUT(vk, 0, flags, 0, 0)))
+        return _INPUT(type=self.INPUT_KEYBOARD, ki=_KEYBDINPUT(vk, 0, flags, 0, 0))
 
-    def _send(self, value: _INPUT) -> None:
-        sent = self.user32.SendInput(1, ctypes.byref(value), ctypes.sizeof(_INPUT))
-        if sent != 1:
+    def _send_many(self, values: list[_INPUT]) -> None:
+        if not values:
+            return
+        inputs = (_INPUT * len(values))(*values)
+        sent = self.user32.SendInput(len(values), inputs, ctypes.sizeof(_INPUT))
+        if sent != len(values):
             raise ctypes.WinError(ctypes.get_last_error())
