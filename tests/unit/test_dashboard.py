@@ -6,6 +6,7 @@ from smartlab_xrd.dashboard import (
     EventTailReader,
     MonitorBounds,
     choose_dashboard_placement,
+    dashboard_min_size,
     resolve_image_path,
 )
 from smartlab_xrd import cli
@@ -125,6 +126,15 @@ def test_auto_geometry_keeps_single_monitor_fallback_visible():
     assert placement.x >= 0 and placement.y >= 0
     assert placement.x + placement.width <= 1366
     assert placement.y + placement.height <= 728
+
+
+def test_auto_geometry_reduces_tk_minimum_size_for_a_small_work_area():
+    placement = choose_dashboard_placement([
+        MonitorBounds(0, 0, 1024, 600, True, "DISPLAY1"),
+    ])
+
+    assert (placement.width, placement.height) == (984, 560)
+    assert dashboard_min_size(placement) == (984, 560)
 
 
 def test_agent_dashboard_cli_defaults_to_auto_geometry(tmp_path: Path, monkeypatch):

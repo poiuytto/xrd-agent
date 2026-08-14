@@ -257,16 +257,17 @@ class _DashboardWindow:
         root = tk.Tk()
         self.root = root
         root.title(title)
-        root.minsize(1100, 700)
         self.placement: DashboardPlacement | None = None
         if geometry.strip().casefold() == "auto":
             monitors = enumerate_monitors()
             if not monitors:
                 monitors = [MonitorBounds(0, 0, root.winfo_screenwidth(), root.winfo_screenheight(), True, "default")]
             self.placement = choose_dashboard_placement(monitors)
+            root.minsize(*dashboard_min_size(self.placement))
             root.withdraw()
             root.geometry(f"{self.placement.width}x{self.placement.height}+0+0")
         else:
+            root.minsize(640, 480)
             root.geometry(geometry)
         root.configure(bg="#111827")
         self._build()
@@ -495,6 +496,10 @@ def choose_dashboard_placement(monitors: list[MonitorBounds]) -> DashboardPlacem
     x = target.x + max(0, (target.width - width) // 2)
     y = target.y + max(0, (target.height - height) // 2)
     return DashboardPlacement(x, y, width, height, bool(secondary), target.name)
+
+
+def dashboard_min_size(placement: DashboardPlacement) -> tuple[int, int]:
+    return min(1100, placement.width), min(700, placement.height)
 
 
 def enumerate_monitors() -> list[MonitorBounds]:
