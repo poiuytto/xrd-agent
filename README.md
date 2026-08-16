@@ -8,6 +8,9 @@ UI 动作验证以及 LLM 当前识别的 SmartLab 截图。仪器主机上应�
 SmartLab 窗口之外。完整说明见
 [`docs/agent-dashboard.md`](docs/agent-dashboard.md)。
 
+当前能力边界、已验证结果和连续多样品运行的分阶段设计见
+[`docs/project-status-and-continuous-workflow.md`](docs/project-status-and-continuous-workflow.md)。
+
 ## 本机真实 Qwen + SmartLab UI 闭环
 
 除了单按钮 smoke test，本项目现在提供完整的本机 SmartLab UI 仿真器。它启动一个可见的 SmartLab Studio II 窗口，使用真实的 Windows `RuntimeV2`、`SendInput`、截图、RapidOCR/UIA 和 Qwen3.6，执行：
