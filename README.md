@@ -1,107 +1,66 @@
 # smartlab-xrd-agent
 
-## Agent 运行控制台与实时监视 GUI
+面向 Rigaku SmartLab Studio 的 Windows 原生 XRD 自动化 Agent。它以可观察、可追溯的状态机驱动单个样品的粗扫、Xtalyst 参数建议、精扫与分析审核。
 
-使用 `python -m smartlab_xrd.cli agent-dashboard --artifact-dir .\artifacts --geometry auto` 可以打开统一
-控制台：填写样品与粗扫参数后直接启动 `native-run`，并实时查看状态机、Agent/Qwen 调用、
-UI 动作验证以及 LLM 当前识别的 SmartLab 截图。仪器主机上应将界面放在第二显示器或
-SmartLab 窗口之外。完整说明见
-[`docs/agent-dashboard.md`](docs/agent-dashboard.md)。
+## 当前状态
 
-当前能力边界、已验证结果和连续多样品运行的分阶段设计见
-[`docs/project-status-and-continuous-workflow.md`](docs/project-status-and-continuous-workflow.md)。
+项目已在 SmartLab 仪器主机上完成一次单样品控制闭环：粗扫配置与回读、粗扫、Xtalyst survey、精扫配置与回读、精扫、Xtalyst analysis 与结果审核均已实际运行。
 
-## 本机真实 Qwen + SmartLab UI 闭环
+这证明当前版本可以完成受控的单样品流程，并保存动作、截图、参数与服务端任务记录。它不表示每次自动分析都已具备科学可信度；不可靠的分析应进入人工审核。
 
-除了单按钮 smoke test，本项目现在提供完整的本机 SmartLab UI 仿真器。它启动一个可见的 SmartLab Studio II 窗口，使用真实的 Windows `RuntimeV2`、`SendInput`、截图、RapidOCR/UIA 和 Qwen3.6，执行：
+当前尚未交付连续多样品无人值守运行、自动进样或条码核验，以及进程中断后的完整 phase 级自动恢复。批处理、checkpoint 与恢复模块目前仍是原型。
 
-```text
-粗扫配置 → 粗扫运行 → 输出文件 → Xtalyst survey → 精扫方案 Qwen 审核
-→ 精扫配置 → 精扫运行 → 输出文件 → Xtalyst analysis → 分析 Qwen 审核
-```
+完整的状态记录和连续运行设计见 [docs/project-status-and-continuous-workflow.md](docs/project-status-and-continuous-workflow.md)。
 
-运行命令：
+## 核心架构
 
-```powershell
-python -m smartlab_xrd.cli local-smartlab-run `
-  --artifact-dir .artifacts-local-smartlab `
-  --run-id local_S01_001 `
-  --appointment-no A01 `
-  --project-no P01 `
-  --sample-no S01 `
-  --elements Al,O
-```
+| 组件 | 职责 |
+| --- | --- |
+| Qwen3.6 | 识别画面语义、对话框布局与复杂状态；不直接获得扫描启动权限。 |
+| pywinauto UIA + RapidOCR | 确定性地查找控件、文本与表格字段，优先 UIA，必要时回退 OCR。 |
+| RuntimeV2 | 将观测帧绑定到目标窗口，统一执行 click、输入与热键，并保存动作收据。 |
+| SmartLab pipeline | 写入并回读扫描参数，启动扫描，等待输出稳定及 `General Measurement completed` 弹窗。 |
+| Safety Kernel | 校验扫描范围、参数回读和 `run_scan` 授权，阻止不完整或不确定的扫描动作。 |
+| Xtalyst adapter | 固定连接 `https://app.xtalyst.com`，执行 survey、analysis、重试、轮询与任务恢复。 |
+| Orchestrator | 推进单样品状态机，并根据分析审核结果完成、重复循环或进入人工审核。 |
 
-默认使用用户配置的 `Qwen3.6-27B` endpoint，也可以传入 `--endpoint` 和 `--model`。仿真器不连接真实仪器；Xtalyst HTTP 被替换为本地协议仿真，但仍经过生产版 `XtalystAdapter`。输出包括：
+确定性操作优先走 UIA/OCR；Qwen 用于难以规则化的视觉判断。所有实际输入都必须经过 RuntimeV2。
 
-- `local_smartlab/result.json`：完整状态历史和分析结果；
-- `qwen/calls.json`：每次真实 Qwen 请求的 prompt、图片、contract 和结构化响应；
-- `xtalyst/calls.json`：本地 Xtalyst API 调用轨迹；
-- `pipeline/*.json`、`frames/*.png` 和粗扫/精扫产物。
+## 环境与安装
 
-该命令用于验证 LLM 和状态机，不会驱动 SmartLab 硬件。实际接入仪器仍需先执行 `native-check` / `native-ui-check`，再进行人工确认和低风险短扫描。
-
-## 中间过程输出
-
-`native-run` 和 `local-smartlab-run` 默认将中间过程写到 stderr，最终 JSON 仍写到 stdout：
+真实运行面向 Windows。仪器主机需要已登录的 SmartLab Studio、可用的目标 Flow、Python 3.10 或更高版本，以及可访问 Qwen 服务和 Xtalyst 的网络环境。
 
 ```powershell
-python -m smartlab_xrd.cli native-run ... --progress text
-python -m smartlab_xrd.cli native-run ... --progress jsonl 2> .\artifacts\progress.jsonl
-python -m smartlab_xrd.cli native-run ... --progress none
-```
-
-`text` 会显示状态机阶段、Qwen 结果、UI 动作验证和扫描/Xtalyst阶段；`jsonl` 适合终端监控或后处理。
-
-真实 Windows UI 动作后的默认稳定等待时间为 0.8 秒，可通过 `--ui-settle-delay 1.5` 调整。
-
-`native-goal` / `native-run` 截图或执行原生输入时会短暂借用 SmartLab 的前台焦点，完成后恢复用户此前（或动作等待期间最新）使用的窗口。因此 Qwen 推理、Xtalyst 请求和扫描等待期间可以操作其他应用。鼠标/键盘动作本身仍要求 SmartLab 在前台；若系统拒绝聚焦，RuntimeV2 会停止而不会把输入发送给其他应用。此时请检查 `--target-window` 与 `native-check` 输出后再重试。
-
-独立的新版本 SmartLab XRD agent。项目围绕明确的 seam 组织：Qwen 只观察和提议，GUI Runtime v2 只负责窗口锚定输入，Safety Kernel 负责确定性审批，Orchestrator 只管理状态和结果。
-
-当前版本提供：
-
-- `observe(target)` / `dispatch(command)` Runtime v2 契约；
-- frame 绑定、窗口变化拒绝、动作互斥和 action 幂等；
-- 粗扫 → Xtalyst survey → 精扫 → analysis 的有限循环状态机；
-- Xtalyst HTTP 传输层的重试、幂等、原始轨迹和任务恢复；
-- dry-run 模拟执行器、replay 事件存储和批量样品队列；
-- Qwen 结构化 contract，默认拒绝低置信度和不完整输出。
-
-## 快速开始
-
-```powershell
-cd smartlab-xrd-agent
+git clone https://github.com/poiuytto/xrd-agent.git
+cd xrd-agent
 python -m pip install -e ".[windows]"
-python -m smartlab_xrd.cli demo --artifact-dir .artifacts
-python -m smartlab_xrd.cli local-closed-loop --artifact-dir .artifacts-local
-python -m pytest
 ```
 
-`demo` 不接触真实桌面或网络，会运行一个完整的 dry-run 闭环并写入截图占位、动作、参数和事件轨迹。仪器主机上可先运行以下无输入探测：
+`windows` 依赖包含 Pillow、pywinauto、RapidOCR 和 onnxruntime。Qwen 默认使用项目配置的 `Qwen3.6-27B` 服务；需要时可在 `native-run` 中用 `--endpoint`、`--model` 覆盖。
 
-`local-closed-loop` 会启动一个本地 Tkinter 目标软件，使用 UIA/OCR 定位 `Run`，通过 RuntimeV2 点击，并从 UIA/OCR 读回 `COMPLETED`；它不连接 SmartLab、Xtalyst 或 Qwen。
+## 操作入口
+
+推荐使用统一控制台填写样品与粗扫参数，并实时查看状态机、Qwen 截图、UI 动作及后置条件验证：
 
 ```powershell
-python -m smartlab_xrd.cli native-check --target-window "SmartLab Studio" --artifact-dir .\artifacts
-python -m smartlab_xrd.cli native-ui-check --target-window "SmartLab Studio" --artifact-dir .\artifacts
+python -m smartlab_xrd.cli agent-dashboard `
+  --artifact-dir .\artifacts `
+  --geometry auto
 ```
 
-`native-check` 会枚举真实窗口并截取当前 frame，但不会点击。真实控制使用本项目的 `build_windows_runtime()`、Windows 原生 `SendInput` 和 Pillow 截图，不启动旧 GUI Runtime。扫描按钮定位优先使用 pywinauto UIA，UIA 不暴露控件时回退 RapidOCR；最终输入仍统一经过 RuntimeV2。接入实际工作流前必须完成无测量 GUI 验收和低风险短扫描验收。
-
-`native-ui-check` 还会输出 UIA 控件树和 RapidOCR 文字框，专门用于确认 SmartLab 主机上的按钮是否能被语义定位；该命令不会发送输入。
-
-低风险 GUI 操作可以通过 Qwen 闭环执行：
+上机前先执行无输入检查。`native-check` 只截图并报告窗口状态；`native-ui-check` 额外输出 UIA 控件与 OCR 文本；`native-ui-benchmark` 可在随机移动、缩放窗口后验证识别和白名单安全点击。
 
 ```powershell
-python -m smartlab_xrd.cli native-goal `
-  --goal "打开 General Measurement 并确认当前窗口没有阻塞弹窗" `
-  --target-window "SmartLab Studio"
+python -m smartlab_xrd.cli native-check `
+  --target-window "SmartLab Studio" `
+  --artifact-dir .\artifacts
+
+python -m smartlab_xrd.cli native-ui-check `
+  --target-window "SmartLab Studio" `
+  --artifact-dir .\artifacts
 ```
 
-默认使用 Qwen3.6 endpoint `http://118.145.32.160:21280/v1/chat/completions`，请求参数为 `max_tokens=1024`、`temperature=0.7`、`enable_thinking=false`；也可以用 `--endpoint` 覆盖。该入口每次只执行一个原子动作，并在下一帧独立验证；它不会授予 Qwen `Run` 权限。扫描启动必须由业务层在参数读回验证和 Safety Kernel 审批后发出 `run_scan` permit。
-
-真实闭环入口为 `native-run`：
+单样品闭环可直接从 CLI 启动。粗扫默认值为 5–120°、0.01° step、20°/min；可通过参数覆盖。精扫参数由 Xtalyst Scan Advisor 提供，并在确定性范围校验后按当前策略接受。
 
 ```powershell
 python -m smartlab_xrd.cli native-run `
@@ -109,34 +68,47 @@ python -m smartlab_xrd.cli native-run `
   --appointment-no A01 `
   --project-no P01 `
   --sample-no S01 `
-  --elements Al,O `
-  --artifact-dir .\artifacts
+  --elements Si `
+  --crystal-system cubic `
+  --artifact-dir .\artifacts `
+  --progress text
 ```
 
-该命令会逐状态执行粗扫、等待文件、Xtalyst survey、精扫、分析轮询和 Qwen review；输出位于 `artifacts/outputs/<sample>/cycle_NN/`。Xtalyst 服务地址固定为 `https://app.xtalyst.com`；首次上机必须先用 `native-check`。
+当精扫已经完成而 Xtalyst 轮询暂时失败时，使用 `native-resume-analysis` 继续查询既有 job。只有服务端明确丢失任务时，才使用带 `--confirm-resubmit` 的 `native-resubmit-analysis` 重交分析。
 
-如果精扫和 Xtalyst job 已提交，但仅轮询阶段遇到临时网关错误，可不再操作 SmartLab，使用已有精扫文件恢复查询：
+仪表盘、窗口布局和监视器的详细使用方式见 [docs/agent-dashboard.md](docs/agent-dashboard.md)。
 
-```powershell
-python -m smartlab_xrd.cli native-resume-analysis `
-  --artifact-dir .\artifacts_1 `
-  --fine-file .\artifacts_1\outputs\S01\cycle_01\S01_fine_001.rasx `
-  --job-id 7b28d3be-660d-46ff-ac02-cf3e423ac528
+## 单样品工作流与产物
+
+每个 cycle 依次执行：
+
+```text
+配置粗扫 → 参数回读 → 粗扫 → 等待输出 → Xtalyst survey → 接受精扫方案
+→ 配置精扫 → 参数回读 → 精扫 → 等待输出 → Xtalyst analysis → 分析审核
 ```
 
-若 Xtalyst 明确报告 job 因服务端重启而丢失，可在保留粗扫和精扫文件的前提下，显式确认后仅重新提交分析：
+扫描完成并不只依赖输出文件出现。系统会等待文件稳定，再等待 SmartLab 的 `General Measurement completed` 弹窗；`running` 和 `stopped` 都不会被误认为完成。
 
-```powershell
-python -m smartlab_xrd.cli native-resubmit-analysis `
-  --artifact-dir .\artifacts_1 `
-  --coarse-file .\artifacts_1\outputs\S01\cycle_01\S01_coarse_001.rasx `
-  --fine-file .\artifacts_1\outputs\S01\cycle_01\S01_fine_001.rasx `
-  --appointment-no A01 --project-no P01 --sample-no S01 --elements Al,O `
-  --confirm-resubmit
+`--artifact-dir` 会保存可审计中间结果：
+
+```text
+artifacts/
+  events.jsonl                 # 状态、Qwen、UI、Xtalyst 事件流
+  frames/                      # 观测与验证截图
+  actions/                     # 运行时动作收据
+  pipeline/                    # phase 结果
+  qwen/                        # 结构化调用记录
+  xtalyst/                     # HTTP / job 追踪
+  checkpoints/                 # 当前 checkpoint 原型
+  outputs/<sample>/cycle_<NN>/ # 粗扫与精扫文件
 ```
 
-## 生产安全边界
+`--progress text` 适合人工观察，`--progress jsonl` 适合写入文件或由外部监视器消费，`--progress none` 仅输出最终 JSON。
 
-生产代码不接受全屏坐标。Planner 只能输出 `frame_norm`，Runtime 在执行前重新核对对应 frame 的窗口矩形、前台状态、遮挡比例和 permit。`Run` 需要同时满足 `verified=True` 与 Safety Kernel 的 `run_scan` 审批；过期 frame、重复但参数不同的 action、遮挡和不确定状态都会拒绝或安全停止。
+## 后续规划
 
-旧工程只在 `docs/legacy-reference.md` 中作为行为参考，不是本项目的 import 或运行依赖。
+下一阶段是人工换样确认下的串行多样品批次：导入样品清单、逐个确认物理样品身份、复用现有单样品 pipeline，并为每个样品隔离 artifact。
+
+随后补齐 durable batch store、phase intent、动作收据、输出文件元数据和 Xtalyst job ID，使重启后能够区分已完成、可继续等待与必须人工确认的状态。
+
+在串行批次稳定后，才考虑让已封存精扫文件的最终 analysis 与下一样品扫描重叠。自动进样器、条码适配和全自动无人值守运行不在当前交付范围内。
